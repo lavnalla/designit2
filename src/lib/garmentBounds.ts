@@ -1,0 +1,586 @@
+import type {GarmentPart} from "../components/GarmentPartPainter";
+
+//information about a detected garment region
+export type GarmentPartBounds = {
+  part: GarmentPart;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+  pixelCount: number;
+  //positions relative to the full garment image
+  leftPercent: number;
+  topPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+};
+
+//measurements of the garment at one horizontal row
+export type GarmentRowBoundary = {
+  y: number;
+  //left and right edges of the garment
+  leftX: number;
+  rightX: number;
+  //width and centre of this row
+  width: number;
+  centerX: number;
+  //original image coordinates as percentages
+  yPercent: number;
+  leftPercent: number;
+  rightPercent: number;
+};
+
+//a single point on the garment image
+export type GarmentPoint = {x: number; y: number;};
+
+export type GarmentAnchorPoints = { //important points on the garment
+  neckline: {
+    left: GarmentPoint;
+    right: GarmentPoint;
+  } | null;
+  shoulders: {
+    left: GarmentPoint;
+    right: GarmentPoint;
+  } | null;
+};
+export type GarmentShapeProfiles = { //multiple points describing the actual garment curves
+  neckline: GarmentPoint[]; //curved outline of the neckline opening
+  shoulders: {left: GarmentPoint[]; right: GarmentPoint[];}; //upper outer boundaries of the torso
+};
+
+//these colours match GarmentPartPainter.tsx
+const PART_RGB: Record<GarmentPart, [number, number, number]> = {
+  arm: [255, 0, 0],
+  body: [0, 255, 0],
+  neck: [0, 0, 255],
+  shoulders: [255, 255, 0],
+};
+
+//display information for each region
+export const GARMENT_PART_INFO: Record<
+  GarmentPart,
+  { label: string; color: string }
+> = {
+  arm: { label: "Sleeves", color: "#ff0000" },
+  body: { label: "Main garment", color: "#00cc00" },
+  neck: { label: "Neckline", color: "#0000ff" },
+  shoulders: { label: "Shoulder details", color: "#d6ad00" },
+};
+
+const PARTS: GarmentPart[] = ["arm", "body", "neck", "shoulders"];
+
+//analyze the saved garment segmentation mask
+export async function extractGarmentBounds(
+  maskDataUrl: string
+): Promise<GarmentPartBounds[]> {
+  //load the saved mask image
+  const img = await new Promise<HTMLImageElement>(
+    (resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(
+        new Error("Could not load garment mask.")
+      );
+      image.src = maskDataUrl;
+    }
+  );
+
+  const width = img.naturalWidth;
+  const height = img.naturalHeight;
+
+  //draw the mask onto a canvas to read its pixels
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d", {willReadFrequently: true,});
+  if (!ctx) {
+    throw new Error("Could not create canvas context.");
+  }
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, width, height);
+
+  //store the boundaries as we discover pixels
+  const found = new Map<
+    GarmentPart,
+    {
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      pixelCount: number;
+    }
+  >();
+
+  //allow some variation around the exact segmentation colours.
+  //this helps with slightly blended pixels around region edges.
+  const MAX_DISTANCE_SQUARED = 110 * 110;
+
+  //examine every pixel in the mask
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+      if (a < 64) continue; //ignore transparent pixels
+
+      //find the closest garment category colour
+      let closestPart: GarmentPart | null = null;
+      let closestDistance = Infinity;
+
+      for(const part of PARTS) {
+        const [targetR, targetG, targetB] = PART_RGB[part];
+        const dr = r - targetR;
+        const dg = g - targetG;
+        const db = b - targetB;
+        const distance = dr * dr + dg * dg + db * db;
+        if (distance < closestDistance) {
+          closestDistance = distance;
+          closestPart = part;
+        }
+      }
+      //skip pixels that do not sufficiently match a category
+      if (closestPart === null || closestDistance > MAX_DISTANCE_SQUARED) {
+        continue;
+      }
+
+      //get or create this category's bounding box
+      let bounds = found.get(closestPart);
+      if (!bounds) {
+        bounds = {minX: x, minY: y, maxX: x, maxY: y, pixelCount: 0,};
+        found.set(closestPart, bounds);
+      }
+      //expand the boundaries to include this pixel
+      bounds.minX = Math.min(bounds.minX, x);
+      bounds.minY = Math.min(bounds.minY, y);
+      bounds.maxX = Math.max(bounds.maxX, x);
+      bounds.maxY = Math.max(bounds.maxY, y);
+      bounds.pixelCount++;
+    }
+  }
+
+  const results: GarmentPartBounds[] = []; //convert the detected regions into usable measurements
+
+  for(const part of PARTS) {
+    const bounds = found.get(part);
+    if (!bounds) continue;
+    const boxWidth = bounds.maxX - bounds.minX + 1;
+    const boxHeight = bounds.maxY - bounds.minY + 1;
+    results.push({
+      part,
+      ...bounds,
+
+      width: boxWidth,
+      height: boxHeight,
+
+      leftPercent: (bounds.minX / width) * 100,
+      topPercent: (bounds.minY / height) * 100,
+      widthPercent: (boxWidth / width) * 100,
+      heightPercent: (boxHeight / height) * 100,
+    });
+  }
+  return results;
+}
+
+//extract the left and right boundaries of the main garment
+//at every horizontal row of the segmentation mask.
+export async function extractTorsoRowBoundaries(
+  maskDataUrl: string
+): Promise<GarmentRowBoundary[]> {
+
+  //1. load the segmentation mask
+  const img = await new Promise<HTMLImageElement>(
+    (resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not load garment mask."));
+      image.src = maskDataUrl;
+    }
+  );
+
+  //get the original image dimensions
+  const width = img.naturalWidth;
+  const height = img.naturalHeight;
+
+  //put the mask onto a canvas
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d", {willReadFrequently: true});
+  if (!ctx) {
+    throw new Error("Could not create canvas context.");
+  }
+  ctx.drawImage(img, 0, 0);
+
+  //retrieve all pixel colours
+  const { data } = ctx.getImageData(0, 0, width, height);
+
+  //get the green colour representing the main garment
+  const [targetR, targetG, targetB] = PART_RGB.body;
+  //allow small colour differences at the edges
+  const MAX_COLOR_DISTANCE = 110 * 110;
+  //store the measurements for each row
+  const rawRows: {y: number; leftX: number; rightX: number;}[] = [];
+
+  //scan the image one horizontal row at a time
+  for (let y = 0; y < height; y++) {
+    let leftX = width;
+    let rightX = -1;
+    let pixelCount = 0;
+
+    for (let x = 0; x < width; x++) {
+      //find the pixel's position in the data array
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+
+      if (a < 64) continue; //ignore transparent pixels
+
+      //compare this pixel with the main garment green
+      const dr = r - targetR;
+      const dg = g - targetG;
+      const db = b - targetB;
+      const distance =dr * dr + dg * dg + db * db;
+
+      //only count pixels belonging to the main garment
+      if (distance > MAX_COLOR_DISTANCE) continue;
+      // Update the left and right boundaries
+      leftX = Math.min(leftX, x);
+      rightX = Math.max(rightX, x);
+      pixelCount++;
+    }
+
+    if (pixelCount < 3) continue; //ignore rows containing only a few isolated pixels
+
+    rawRows.push({y,leftX,rightX}); //save this row's measurements
+  }
+
+  if (rawRows.length === 0) { //stop if the main garment wasn't detected
+    return [];
+  }
+
+  const filledRows: typeof rawRows = [];  //fill small gaps between detected rows, prevents tiny missing sections from breaking the profile.
+
+  for (let i = 0; i < rawRows.length; i++) {
+    const current = rawRows[i];
+    filledRows.push(current);
+    const next = rawRows[i + 1];
+    if (!next) continue;
+    const gap = next.y - current.y - 1;
+
+    if (gap > 0 && gap <= 5) { //only fill gaps of up to 5 pixels
+      for (let step = 1; step <= gap; step++) {
+        const ratio = step / (gap + 1);
+        const interpolatedLeft = current.leftX + (next.leftX - current.leftX) * ratio;
+        const interpolatedRight = current.rightX + (next.rightX - current.rightX) * ratio;
+        filledRows.push({y: current.y + step, leftX: interpolatedLeft, rightX: interpolatedRight});
+      }
+    }
+  }
+
+  //smooth the boundaries slightly
+  //segmentation pixels can have jagged edges, so use nearby rows to reduce small irregularities.
+  const smoothRadius = 2;
+  const smoothedRows = filledRows.map((row, index) => {
+    let leftTotal = 0;
+    let rightTotal = 0;
+    let count = 0;
+    const start = Math.max(0, index - smoothRadius);
+    const end = Math.min(filledRows.length - 1,index + smoothRadius);
+    for (let j = start; j <= end; j++) {
+      leftTotal += filledRows[j].leftX;
+      rightTotal += filledRows[j].rightX;
+      count++;
+    }
+    const leftX = leftTotal / count;
+    const rightX = rightTotal / count;
+    return {y: row.y, leftX,rightX};
+  });
+
+  //convert each row into a complete measurement object
+  return smoothedRows.map((row) => {
+    const widthOfRow = row.rightX - row.leftX + 1;
+    const centerX = (row.leftX + row.rightX) / 2;
+    return {
+      y: row.y,
+      leftX: row.leftX,
+      rightX: row.rightX,
+      width: widthOfRow,
+      centerX,
+      //coordinates relative to the full garment image
+      yPercent: (row.y / Math.max(1, height - 1)) * 100,
+      leftPercent: (row.leftX / width) * 100,
+      rightPercent: (row.rightX / width) * 100
+    };
+  });
+}
+//convert the coloured segmentation image into a binary torso mask
+//1 = main garment pixel
+//0 = everything else
+async function createTorsoMask(
+  maskDataUrl: string
+): Promise<{ mask: Uint8Array; width: number; height: number }> {
+
+  //load the saved segmentation image
+  const img = await new Promise<HTMLImageElement>(
+    (resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not load garment mask."));
+      image.src = maskDataUrl;
+    }
+  );
+
+  const width = img.naturalWidth;
+  const height = img.naturalHeight;
+
+  //draw the image onto a canvas
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", {willReadFrequently: true});
+
+  if (!ctx) {
+    throw new Error("Could not create canvas context.");
+  }
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, width, height);
+
+  //main garment is represented by green
+  const [targetR, targetG, targetB] = PART_RGB.body;
+  const MAX_DISTANCE = 110 * 110;
+  //create an array with one entry for every image pixel
+  const mask = new Uint8Array(width * height);
+
+  //examine every pixel
+  for (let p = 0; p < width * height; p++) {
+    const i = p * 4;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const a = data[i + 3];
+
+    if (a < 64) continue; //ignore transparent pixels
+    const dr = r - targetR;
+    const dg = g - targetG;
+    const db = b - targetB;
+    const distance = dr * dr + dg * dg + db * db;
+    if (distance <= MAX_DISTANCE) { //mark this pixel if it belongs to the main garment
+      mask[p] = 1;
+    }
+  }
+  return { mask, width, height };
+}
+//adapted from garmentNeckPoints() in photoTryOn.ts
+//finds the left and right edges of the neckline opening.
+function findGarmentNeckPoints(torso: Uint8Array, w: number, h: number): GarmentAnchorPoints["neckline"] {
+  let top = h;
+  let bottom = -1;
+  let minX = w;
+  let maxX = -1;
+
+  //find the outer boundaries of the torso
+  for (let p = 0; p < torso.length; p++) {
+    if (!torso[p]) continue;
+    const x = p % w;
+    const y = Math.floor(p / w);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+  }
+
+  if (bottom < 0) return null;
+  const centre = Math.round((minX + maxX) / 2); //find the horizontal centre of the torso
+  const columnTop = (x: number) => { //find the first garment pixel in a particular column
+    for (let y = top; y <= bottom; y++) {
+      if (torso[y * w + x]) return y;
+    }
+    return top;
+  };
+
+  const lastRow = top + Math.max(2, Math.round((bottom - top) * 0.12)); //only inspect the upper 12% of the torso
+
+  for(let y = top; y <= lastRow; y++) {
+    const row = y * w;
+    if (torso[row + centre]) continue; //if the centre is occupied, there is no opening at this row
+    let left = centre;
+    let right = centre;
+
+    while (left > minX && !torso[row + left - 1]) { //search left until we reach garment pixels
+      left--;
+    }
+    while (right < maxX && !torso[row + right + 1]){ //search right until we reach garment pixels
+      right++;
+    }
+
+    if (left <= minX || right >= maxX) continue; //check that garment pixels exist on BOTH sides
+
+    const openingWidth = right - left + 1;
+    const torsoWidth = maxX - minX;
+
+    if (openingWidth < torsoWidth * 0.08 || openingWidth > torsoWidth * 0.8){ //reject openings that are too narrow or too wide
+      continue;
+    }
+
+    return {left: {x: left - 1, y: columnTop(left - 1)}, right: {x: right + 1, y: columnTop(right + 1)}}; //return the two neckline anchor points
+  }
+  return null; //no neckline opening was found
+}
+//adapted from garmentShoulderPoints() in photoTryOn.ts
+//finds the approximate left and right shoulder tips.
+function findGarmentShoulderPoints(
+  torso: Uint8Array,
+  w: number,
+  h: number
+): GarmentAnchorPoints["shoulders"] {
+  let top = h;
+  let bottom = -1;
+
+  //find the vertical extent of the garment
+  for (let p = 0; p < torso.length; p++) {
+    if (!torso[p]) continue;
+    const y = Math.floor(p / w);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+
+  if (bottom < 0) return null;
+  const bandEnd = top + Math.max(2, Math.round((bottom - top) * 0.08)); //only inspect the upper 8% of the torso
+
+  let left = w;
+  let right = -1;
+
+  for (let y = top; y <= bandEnd; y++) { //find the outermost garment pixels in the upper region
+    for (let x = 0; x < w; x++) {
+      if (!torso[y * w + x]) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+    }
+  }
+
+  //make sure the detected points are sufficiently separated
+  if (right - left < 4) return null;
+
+  //find the highest garment pixel in a particular column
+  const columnTop = (x: number) => {
+    for (let y = top; y <= bottom; y++) {
+      if (torso[y * w + x]) return y;
+    }
+    return top;
+  };
+  return {left:{x: left, y: columnTop(left)}, right:{x: right, y: columnTop(right)}};
+}
+export async function extractGarmentAnchorPoints( //extract neckline and shoulder points from a saved garment mask
+  maskDataUrl: string
+): Promise<GarmentAnchorPoints> {
+
+  const { mask, width, height } = await createTorsoMask(maskDataUrl); //convert the coloured segmentation mask into a binary torso mask
+  const neckline = findGarmentNeckPoints(mask,width,height); //reuse the original project's geometric algorithms
+  const shoulders = findGarmentShoulderPoints(mask,width,height);
+  return {neckline,shoulders};
+}
+
+//extract the neckline and shoulder profiles.
+//adapted from the existing garment anchor-point algorithms with additional column scanning to obtain multiple points.
+export async function extractGarmentShapeProfiles(
+  maskDataUrl: string
+): Promise<GarmentShapeProfiles> {
+  //convert the coloured mask into a binary torso mask
+  const { mask, width, height } =await createTorsoMask(maskDataUrl);
+
+  //find the overall torso boundaries
+  let top = height;
+  let bottom = -1;
+  let minX = width;
+  let maxX = -1;
+
+  for (let p = 0; p < mask.length; p++) {
+    if (!mask[p]) continue;
+    const x = p % width;
+    const y = Math.floor(p / width);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+  }
+
+  if (bottom < 0) {
+    return {neckline: [],shoulders: {left: [],right: []}}; //return empty profiles if no torso was detected
+  }
+  //reuse the original garment anchor algorithms
+  const necklineAnchors = findGarmentNeckPoints(mask, width, height);
+  const shoulderAnchors = findGarmentShoulderPoints(mask, width, height);
+  const torsoHeight = bottom - top;
+
+  //inspect the same approximate regions used by the original anchor-point algorithms
+  const necklineBandEnd = top + Math.max(2, Math.round(torsoHeight * 0.12));
+  const shoulderBandEnd = top + Math.max(2, Math.round(torsoHeight * 0.08));
+
+  //helper function to find the first garment pixel in a vertical column
+  const findFirstGarmentPixel = (
+    x: number,
+    endY: number
+  ): number | null => {
+    for (let y = top; y <= Math.min(bottom, endY); y++){
+      if (mask[y * width + x]) {
+        return y;
+      }
+    }
+    return null;
+  };
+
+  //5. helper function: trace the upper boundary between two x coordinates
+  const traceUpperBoundary = (xStart: number, xEnd: number,endY: number): GarmentPoint[] => {
+    const startX = Math.max(minX, Math.min(xStart, xEnd));
+    const finishX = Math.min(maxX, Math.max(xStart, xEnd));
+    if (finishX < startX) return [];
+    //limit the number of samples so the profile
+    //doesn't contain unnecessarily many points
+    const sampleStep = Math.max(1, Math.ceil((finishX - startX) / 100));
+    const sampleXs: number[] = [];
+    for (let x = startX; x <= finishX; x += sampleStep){
+      sampleXs.push(x);
+    }
+    // Always include the final endpoint
+    if (sampleXs[sampleXs.length - 1] !== finishX) {
+      sampleXs.push(finishX);
+    }
+    const points: GarmentPoint[] = [];
+    // Scan each selected column
+    for (const x of sampleXs) {
+      const y = findFirstGarmentPixel(x, endY);
+      // Skip columns with no garment pixels
+      if (y === null) continue;
+      points.push({ x, y });
+    }
+    return points;
+  };
+
+  //extract the neckline profile
+  //scan vertically across the neckline opening, the first torso pixel in each column tracesthe approximate inner neckline boundary.
+  let neckline: GarmentPoint[] = [];
+  if (necklineAnchors) {
+    neckline = traceUpperBoundary(necklineAnchors.left.x, necklineAnchors.right.x, necklineBandEnd);
+  }
+  //determine where the shoulder profiles should end.
+  //stop at the corresponding neckline points so the shoulder lines don't run through the neck opening.
+  const centreX = (minX + maxX) / 2;
+  const fallbackGap = (maxX - minX) * 0.08;
+  const leftNeckEnd = necklineAnchors ? necklineAnchors.left.x : centreX - fallbackGap;
+  const rightNeckStart = necklineAnchors ? necklineAnchors.right.x : centreX + fallbackGap;
+  //extracting the left and right shoulder profiles
+  const leftShoulderStart = shoulderAnchors?.left.x ?? minX;
+  const rightShoulderEnd = shoulderAnchors?.right.x ?? maxX;
+  const leftShoulderProfile = traceUpperBoundary(leftShoulderStart, leftNeckEnd, shoulderBandEnd);
+  const rightShoulderProfile = traceUpperBoundary(rightNeckStart, rightShoulderEnd,shoulderBandEnd);
+  //return all three profiles
+  return {neckline, shoulders: {left: leftShoulderProfile, right: rightShoulderProfile}};
+}

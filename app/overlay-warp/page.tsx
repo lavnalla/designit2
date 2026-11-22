@@ -1,0 +1,810 @@
+"use client";
+
+/* eslint-disable @next/next/no-img-element -- Local object URLs and measurement previews must retain their original pixels. */
+
+//useState used to store info that can change
+//React updates the state and re-renders
+//useRef used to store info that doesn't change
+//useEffect used to run code after the component renders
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import * as THREE from "three";
+import Link from "next/link";
+import { DEMO_POSE as mockPose, getDemoAlignment, warpGridVertex } from "../../src/lib/overlayWarp";
+import GarmentPartPainter from "../../src/components/GarmentPartPainter";
+import {
+  extractGarmentBounds,
+  extractTorsoRowBoundaries,
+  extractGarmentAnchorPoints,
+  extractGarmentShapeProfiles,
+  GARMENT_PART_INFO,
+  type GarmentPartBounds,
+  type GarmentRowBoundary,
+  type GarmentAnchorPoints,
+  type GarmentShapeProfiles,
+} from "../../src/lib/garmentBounds";
+
+const buttonStyle: CSSProperties = {
+  background: "#292524", color: "#fff", border: "1px solid #292524",
+  borderRadius: 6, padding: "10px 14px", cursor: "pointer", margin: "6px 0",
+};
+
+//temporary body points for testing, hardcoded rn
+
+export default function OverlayWarp() { //info about one detected garment region
+  //references to HTML elements and Three.js objects
+  const mountRef = useRef<HTMLDivElement>(null);
+  const meshRef = useRef<THREE.Mesh | null>(null);
+  //store the original, unwarped grid points so we can warp them again when the sliders change
+  const originalRef = useRef<Float32Array | null>(null); //the grid's original, unwarped points
+  const renderRef = useRef<() => void>(() => {}); //stores function used to redraw the scene
+  const objectUrlsRef = useRef(new Set<string>());
+  const imageRequestsRef = useRef({ person: 0, garment: 0 });
+  const maskRequestRef = useRef(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [rendererError, setRendererError] = useState<string | null>(null);
+  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  //stores the uploaded person and garment imgs
+  const [person, setPerson] = useState<HTMLImageElement | null>(null);
+  const [garment, setGarment] = useState<HTMLImageElement | null>(null);
+  //controls whether the garment editing window is open
+  //garment segmentation
+  const [showPartPainter, setShowPartPainter] = useState(false);
+  const [garmentPartMask, setGarmentPartMask] = useState<string | null>(null);
+  const [garmentBounds, setGarmentBounds] =useState<GarmentPartBounds[]>([]);
+  //stores the row-by-row torso measurements
+  const [torsoRows, setTorsoRows] = useState<GarmentRowBoundary[]>([]);
+  //stores the neckline and shoulder anchor points
+  const [garmentAnchors, setGarmentAnchors] = useState<GarmentAnchorPoints | null>(null);
+  //stores the extracted neckline and shoulder profiles
+  const [garmentProfiles, setGarmentProfiles] = useState<GarmentShapeProfiles | null>(null);
+  const [isAnalyzingMask, setIsAnalyzingMask] = useState(false);
+  const [maskAnalysisError, setMaskAnalysisError] =
+    useState<string | null>(null);
+  //placement controls
+  const [x, setX] = useState(0.5); //horizontal
+  const [y, setY] = useState(0.35); //vertical
+  const [scale, setScale] = useState(0.5); //garment size
+  const [rotation, setRotation] = useState(0); //garment rotation in deg
+  //warp parameters
+  const [waist, setWaist] = useState(0);   //how much the shirt narrows at the waist
+  const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
+  const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
+  const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
+  //calculate the dimensions of the displayed person img
+  //width is capped at 600 pixels to prevent and oversized canvas
+  const W = person ? Math.min(600, person.naturalWidth) : 600;
+  //height is calculated to maintain the original aspect ratio of the person img
+  const H = person ? Math.round((W * person.naturalHeight) / person.naturalWidth) : 400;
+  //load an image from a file input and call set() with the loaded image
+  const clearGarmentAnalysis = () => {
+    maskRequestRef.current += 1;
+    setGarmentPartMask(null);
+    setGarmentBounds([]);
+    setTorsoRows([]);
+    setGarmentAnchors(null);
+    setGarmentProfiles(null);
+    setMaskAnalysisError(null);
+    setIsAnalyzingMask(false);
+    setShowPartPainter(false);
+  };
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    const requests = imageRequestsRef.current;
+    return () => {
+      requests.person += 1;
+      requests.garment += 1;
+      maskRequestRef.current += 1;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
+
+  const load = (file: File | undefined, kind: "person" | "garment") => {
+    if (!file) return;
+    setUploadError(null);
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setUploadError("Choose a PNG, JPEG, or WebP image.");
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setUploadError("Choose an image smaller than 20 MB.");
+      return;
+    }
+    const request = ++imageRequestsRef.current[kind];
+    const url = URL.createObjectURL(file);
+    objectUrlsRef.current.add(url);
+    const img = new Image();
+    const release = () => {
+      URL.revokeObjectURL(url);
+      objectUrlsRef.current.delete(url);
+    };
+    img.onload = () => {
+      if (request !== imageRequestsRef.current[kind]) { release(); return; }
+      // Keep the current URL alive: the painter reloads the image through img.src.
+      const previous = kind === "person" ? person : garment;
+      if (previous && objectUrlsRef.current.has(previous.src)) {
+        URL.revokeObjectURL(previous.src);
+        objectUrlsRef.current.delete(previous.src);
+      }
+      if (kind === "garment") clearGarmentAnalysis();
+      (kind === "person" ? setPerson : setGarment)(img);
+    };
+    img.onerror = () => {
+      release();
+      if (request === imageRequestsRef.current[kind]) setUploadError("That image could not be decoded. Try another file.");
+    };
+    img.src = url;
+  };
+
+  const loadDemo = async () => {
+    setIsLoadingDemo(true);
+    const personRequest = ++imageRequestsRef.current.person;
+    const garmentRequest = ++imageRequestsRef.current.garment;
+    setUploadError(null);
+    const read = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not load the demo images."));
+      image.src = src;
+    });
+    try {
+      const [demoPerson, demoGarment] = await Promise.all([
+        read("/overlay-warp/person.svg"), read("/overlay-warp/garment.svg"),
+      ]);
+      if (personRequest !== imageRequestsRef.current.person || garmentRequest !== imageRequestsRef.current.garment) return;
+      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      objectUrlsRef.current.clear();
+      clearGarmentAnalysis();
+      setPerson(demoPerson);
+      setGarment(demoGarment);
+    } catch (error) {
+      if (personRequest === imageRequestsRef.current.person && garmentRequest === imageRequestsRef.current.garment) {
+        setUploadError(error instanceof Error ? error.message : "Could not load the demo.");
+      }
+    } finally {
+      setIsLoadingDemo(false);
+    }
+  };
+
+  //called when GarmentPartPainter saves its mask
+  //receive the corrected mask from GarmentPartPainter
+  const handleGarmentMaskSaved = (maskDataUrl: string) => {
+    const request = ++maskRequestRef.current;
+    setGarmentPartMask(maskDataUrl);//save the segmentation mask
+    //clear previous results
+    setGarmentBounds([]);
+    setTorsoRows([]);
+    setGarmentAnchors(null);
+    setGarmentProfiles(null);
+    setMaskAnalysisError(null);
+    setIsAnalyzingMask(true);
+
+    //run all four geometry extraction functions
+    Promise.all([
+      extractGarmentBounds(maskDataUrl),
+      extractTorsoRowBoundaries(maskDataUrl),
+      extractGarmentAnchorPoints(maskDataUrl),
+      extractGarmentShapeProfiles(maskDataUrl)
+    ])
+      .then(([bounds, rows, anchors, profiles]) => {
+        if (request !== maskRequestRef.current) return;
+        setGarmentBounds(bounds);
+        setTorsoRows(rows);
+        setGarmentAnchors(anchors);
+        setGarmentProfiles(profiles);
+      })
+      .catch((error: unknown) => {
+        if (request !== maskRequestRef.current) return;
+        console.error("Garment geometry analysis failed:", error);
+        setMaskAnalysisError(error instanceof Error ? error.message: "Could not analyze garment.");
+      })
+      .finally(() => {
+        if (request === maskRequestRef.current) setIsAnalyzingMask(false);
+      });
+  };
+
+  //automatically position the garment using shoulder points
+  const autoAlign = () => {
+    if(!person || !garment) return;
+    const placement = getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight);
+    setX(placement.x);
+    setY(placement.y);
+    setScale(placement.scale);
+    setRotation(placement.rotation);
+  };
+
+  //build the 3D scene whenever a new photo or garment is loaded
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount || !person) return; //wait until the person img is loaded before creating the scene
+
+    const scene = new THREE.Scene(); //create Three.js scene
+    //create an orthographic camera that matches the size of the person img
+    const camera = new THREE.OrthographicCamera(-W / 2, W / 2, H / 2, -H / 2, -1000, 1000);
+    camera.position.z = 10;
+
+    //create a transparent WebGL renderer
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+    } catch {
+      setRendererError("WebGL could not start. Try a browser with hardware acceleration enabled.");
+      return;
+    }
+    setRendererError(null);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(W, H);
+    renderer.domElement.style.width = "100%";
+    renderer.domElement.style.height = "100%";
+    renderer.setClearColor(0x000000, 0);
+    mount.appendChild(renderer.domElement); //add the renderer's canvas to HTML
+
+    //variables used to store the garment mesh and its geometry, material, and texture
+    let geometry: THREE.PlaneGeometry | null = null;
+    let material: THREE.MeshBasicMaterial | null = null;
+    let texture: THREE.Texture | null = null;
+
+    //clear any previous mesh and original grid points
+    meshRef.current = null;
+    originalRef.current = null;
+
+    if (garment) { //only create mesh if the garment img is loaded
+      texture = new THREE.Texture(garment); //create a Three.js texture from the garment img
+      //correct colour space
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+
+      const aspect = garment.naturalHeight / garment.naturalWidth; //garment's aspect ratio
+
+      //create a plane geometry with the same aspect ratio as the garment img
+      geometry = new THREE.PlaneGeometry(1, aspect, 20, 20); // 20x20 grid of squares
+      //store the original grid points so we can warp them later
+      originalRef.current = (geometry.attributes.position.array as Float32Array).slice();
+      //create a basic material that uses the garment texture
+      material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide });
+      //create a mesh from the geometry and material
+      const mesh = new THREE.Mesh(geometry, material);
+      //prevent Three.js from hiding the mesh when it moves outside its original bounds
+      mesh.frustumCulled = false; // the warped shape can move outside its original bounds
+      scene.add(mesh); //add the mesh to the scene
+      meshRef.current = mesh; //store a reference to the mesh so we can manipulate it later
+    }
+
+    //store a function that will redraw the scene whenever the garment is moved, resized, rotated, or warped
+    renderRef.current = () => renderer.render(scene, camera);
+    renderRef.current(); //draw the scene for the first time
+
+    //cleanup function to dispose of Three.js objects and remove the renderer's canvas from HTML
+    return () => {
+      renderer.dispose();
+      geometry?.dispose();
+      material?.dispose();
+      texture?.dispose();
+      if (renderer.domElement.parentNode === mount) mount.removeChild(renderer.domElement);
+      meshRef.current = null;
+      originalRef.current = null;
+      renderRef.current = () => {};
+    };
+  }, [person, garment, W, H]);
+
+  //move, resize and rotate the garment
+  useEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return; //wait until the mesh is created before moving it
+    mesh.scale.set(W * scale, W * scale, 1); //scale the mesh based on the garment size slider
+    mesh.position.set((x - 0.5) * W, (0.5 - y) * H, 0); //position the mesh based on the x and y sliders
+    mesh.rotation.z = (-rotation * Math.PI) / 180; //rotate the mesh based on the rotation slider
+    renderRef.current(); //redraw the scene after moving, resizing, or rotating the garment
+  }, [x, y, scale, rotation, person, garment, W, H]);
+
+  //warp the grid by moving each grid point from its original spot
+  useEffect(() => {
+    const mesh = meshRef.current;
+    const original = originalRef.current;
+    if (!mesh || !original || !garment) return; //wait until the mesh and original grid points are created before warping
+    //garment's aspect ratio
+    const aspect = garment.naturalHeight / garment.naturalWidth;
+    //position attribute, (x,y,z) of every grid vertex
+    const pos = (mesh.geometry as THREE.PlaneGeometry).attributes.position;
+
+    for (let i = 0; i < pos.count; i++) {
+      const ox = original[i * 3];     //-0.5 (left edge) to 0.5 (right edge)
+      const oy = original[i * 3 + 1]; //top of the shirt is +aspect/2, bottom is -aspect/2
+      const warped = warpGridVertex(ox, oy, aspect, waist, hem, slope);
+      pos.setXYZ(i, warped.x, warped.y, 0);
+    }
+    pos.needsUpdate = true;
+
+    //show grid lines if the checkbox is checked, otherwise hide them
+    (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
+    renderRef.current();
+  }, [waist, hem, slope, showGrid, person, garment]);
+
+  //helper function to create a slider input with a label
+  const slider = (label: string, value: number, set: (v: number) => void, min: number, max: number, step: number) => (
+    <label style={{ display: "block", margin: "6px 0" }}>
+      {label}: {value.toFixed(2)}
+      <input type="range" min={min} max={max} step={step} value={value}
+        onChange={(e) => set(Number(e.target.value))} style={{ width: "100%" }} />
+    </label>
+  );
+
+  return ( //A LOT OF FRONTEND CODE BELOW, SHOULD LATER BE REMOVED
+    <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
+      <Link href="/studio">← Back to Studio</Link>
+      <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Overlay warp lab</h1>
+      <p style={{ margin: "12px 0" }}>Standalone experiment. Alignment uses fixed demo shoulder points, not detected body landmarks. The measured garment profiles are shown for inspection; they do not yet drive the mesh.</p>
+      <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
+      {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
+      <p><label>Person photo: <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { load(e.target.files?.[0], "person"); e.target.value = ""; }} /></label>
+      </p>
+      <p>
+        <label>Garment:
+        <input
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          onChange={(e) => {
+            load(e.target.files?.[0], "garment");
+            e.target.value = "";
+          }}
+        /></label>
+      </p>
+
+      {/* OPEN GARMENT EDITOR */}
+      {garment && (
+        <button style={buttonStyle} onClick={() => setShowPartPainter(true)}>
+          Edit Garment Regions
+        </button>
+      )}
+
+      <section aria-label="Image preview" style={{ margin: "20px 0" }}>
+        <h2 style={{ fontSize: 22, fontWeight: 700 }}>Preview</h2>
+        <p role="status" aria-live="polite">
+          Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
+          {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
+          {isLoadingDemo && " Loading demo images…"}
+        </p>
+      {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
+      <div style={{ position: "relative", width: "100%", maxWidth: W, aspectRatio: person ? `${W} / ${H}` : undefined, minHeight: person ? undefined : 140, background: "#eee8e1", borderRadius: 8, overflow: "hidden" }}>
+        {person && <img src={person.src} alt="Person used as the fitting background" style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />}
+        {!person && <div data-testid="empty-preview" style={{ padding: 20 }}>
+          <strong>Your preview will appear here.</strong>
+          <p>Start with the demo images using the button below, or upload a person photo and garment above.</p>
+          <button
+            type="button"
+            style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", minHeight: 44, opacity: isLoadingDemo ? 0.6 : 1 }}
+            disabled={isLoadingDemo}
+            onClick={() => void loadDemo()}
+          >
+            {isLoadingDemo ? "Loading demo images…" : "Try demo images"}
+          </button>
+        </div>}
+        <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
+        {/* Display temporary shoulder points */}
+        {person && Object.entries(mockPose).map(([name, point]) => (
+          <div
+            key={name}
+            style={{
+              position: "absolute",
+              left: `${point.x * 100}%`,
+              top: `${point.y * 100}%`,
+              transform: "translate(-50%, -50%)",
+              width: 12,
+              height: 12,
+              borderRadius: "50%",
+              background: "red",
+              border: "2px solid white",
+              zIndex: 10,
+              pointerEvents: "none",
+            }}
+            title={name}
+          />
+        ))}
+      </div>
+      <fieldset disabled={!person || !garment || Boolean(rendererError)} style={{ border: 0, padding: 0, margin: "16px 0", opacity: !person || !garment || rendererError ? 0.5 : 1 }}>
+      <legend style={{ fontWeight: 700 }}>Placement and warp controls</legend>
+      {(!person || !garment) && <p>Load both images to enable these controls.</p>}
+      <h4>Placement</h4>
+      <button
+        style={buttonStyle}
+        onClick={autoAlign}
+        disabled={!person || !garment}
+      >
+        Align to demo shoulders
+      </button>
+      {slider("x", x, setX, 0, 1, 0.01)}
+      {slider("y", y, setY, 0, 1, 0.01)}
+      {slider("size", scale, setScale, 0.1, 1.5, 0.01)}
+      {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5)}
+
+      <h4>Warp</h4>
+      {slider("waist narrowing", waist, setWaist, 0, 0.5, 0.01)}
+      {slider("hem width", hem, setHem, -0.3, 0.5, 0.01)}
+      {slider("shoulder slope", slope, setSlope, -0.1, 0.25, 0.01)}
+      <label style={{ display: "block", margin: "6px 0" }}>
+        <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Show grid
+      </label>
+      <button style={buttonStyle} onClick={() => { setWaist(0); setHem(0); setSlope(0); }}>Reset warp</button>
+      </fieldset>
+      </section>
+      <h2 style={{ fontSize: 22, fontWeight: 700 }}>Garment analysis</h2>
+      {!garmentPartMask && <p>{garment
+        ? "No mask analyzed yet. Choose Edit Garment Regions, mark the main garment as Body (green), then choose Use Garment Mask. Image uploads alone do not produce profile measurements."
+        : "Load a garment first. Profile measurements appear after you edit and save its garment regions."}</p>}
+      {garmentProfiles && !isAnalyzingMask && torsoRows.length === 0 && (
+        <p role="alert">The saved mask has no usable green Body region. Open Edit Garment Regions, paint the main garment as Body (green), and choose Use Garment Mask again.</p>
+      )}
+      {/* GARMENT BOUNDARY RESULTS */}
+      {isAnalyzingMask && <p>Analyzing garment...</p>}
+      {maskAnalysisError && (
+        <p role="alert" style={{ color: "#b91c1c" }}>
+          {maskAnalysisError}
+        </p>
+      )}
+
+{/* ROW-BY-ROW TORSO BOUNDARIES */}
+
+{garment && torsoRows.length > 0 && (
+  <div style={{ marginTop: 25 }}>
+    <h3>Torso Row-by-Row Analysis</h3>
+    <p>
+      Each horizontal line represents the detected
+      width of the main garment at that height.
+    </p>
+    {/*garment image with row measurements */}
+    <div style={{
+      position: "relative",
+      width: "100%",
+      maxWidth: 400
+    }}>
+      {/* Original shirt */}
+      <img
+        src={garment.src}
+        alt="Torso row analysis"
+        style={{
+          display: "block",
+          width: "100%",
+          height: "auto"
+        }}
+      />
+      {/*SVG overlay containing the measurements */}
+      <svg
+        viewBox={`0 0 ${garment.naturalWidth} ${garment.naturalHeight}`}
+        preserveAspectRatio="none"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          width: "100%",
+          height: "100%",
+          pointerEvents: "none"
+        }}
+      >
+        {/* Draw horizontal width measurements */}
+        {torsoRows
+          .filter((_, index) =>
+            index % Math.max(
+              1,
+              Math.ceil(torsoRows.length / 30)
+            ) === 0
+          )
+          .map((row) => (
+            <line
+              key={row.y}
+              x1={row.leftX}
+              y1={row.y}
+              x2={row.rightX}
+              y2={row.y}
+              stroke="#06b6d4"
+              strokeWidth={2}
+              opacity={0.65}
+            />
+          ))}
+
+        {/*connect the left boundary points */}
+        <polyline
+          points={torsoRows
+            .map((row) => `${row.leftX},${row.y}`)
+            .join(" ")}
+          fill="none"
+          stroke="#ef4444"
+          strokeWidth={3}
+        />
+
+        {/*connect the right boundary points */}
+        <polyline
+          points={torsoRows
+            .map((row) => `${row.rightX},${row.y}`)
+            .join(" ")}
+          fill="none"
+          stroke="#2563eb"
+          strokeWidth={3}
+        />
+        {/* NECKLINE PROFILE */}
+        {garmentProfiles && garmentProfiles.neckline.length >= 2 && (
+          <polyline
+            points={garmentProfiles.neckline
+              .map((point) => `${point.x},${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="#a855f7"
+            strokeWidth={3}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* LEFT SHOULDER PROFILE */}
+        {garmentProfiles && garmentProfiles.shoulders.left.length >= 2 && (
+          <polyline
+            points={garmentProfiles.shoulders.left
+              .map((point) => `${point.x},${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth={3}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* RIGHT SHOULDER PROFILE */}
+        {garmentProfiles && garmentProfiles.shoulders.right.length >= 2 && (
+          <polyline
+            points={garmentProfiles.shoulders.right
+              .map((point) => `${point.x},${point.y}`)
+              .join(" ")}
+            fill="none"
+            stroke="#d97706"
+            strokeWidth={3}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* NECKLINE ANCHOR POINTS */}
+        {garmentAnchors?.neckline && (
+          <g>
+            {/* Left neckline */}
+            <circle
+              cx={garmentAnchors.neckline.left.x}
+              cy={garmentAnchors.neckline.left.y}
+              r={Math.max(5, garment.naturalWidth * 0.01)}
+              fill="#2563eb"
+              stroke="white"
+              strokeWidth={2}
+            />
+            {/* Right neckline */}
+            <circle
+              cx={garmentAnchors.neckline.right.x}
+              cy={garmentAnchors.neckline.right.y}
+              r={Math.max(5, garment.naturalWidth * 0.01)}
+              fill="#2563eb"
+              stroke="white"
+              strokeWidth={2}
+            />
+            <text
+              x={garmentAnchors.neckline.left.x}
+              y={garmentAnchors.neckline.left.y < 25 ? garmentAnchors.neckline.left.y + 20:
+              garmentAnchors.neckline.left.y - 10 //prevents cutoff
+              }
+              fill="#2563eb"
+              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
+            >
+              N-L
+            </text>
+            <text
+              x={garmentAnchors.neckline.right.x}
+              y={garmentAnchors.neckline.right.y < 25 ? garmentAnchors.neckline.right.y + 20:
+              garmentAnchors.neckline.right.y - 10} //prevents cutoff
+              fill="#2563eb"
+              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
+            >
+              N-R
+            </text>
+          </g>
+        )}
+
+        {/* SHOULDER ANCHOR POINTS */}
+        {garmentAnchors?.shoulders && (
+          <g>
+            {/* Left shoulder */}
+            <circle
+              cx={garmentAnchors.shoulders.left.x}
+              cy={garmentAnchors.shoulders.left.y}
+              r={Math.max(5, garment.naturalWidth * 0.01)}
+              fill="#facc15"
+              stroke="#222"
+              strokeWidth={2}
+            />
+            {/* Right shoulder */}
+            <circle
+              cx={garmentAnchors.shoulders.right.x}
+              cy={garmentAnchors.shoulders.right.y}
+              r={Math.max(5, garment.naturalWidth * 0.01)}
+              fill="#facc15"
+              stroke="#222"
+              strokeWidth={2}
+            />
+            <text
+              x={garmentAnchors.shoulders.left.x}
+              y={garmentAnchors.shoulders.left.y - 10}
+              fill="#b45309"
+              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
+            >
+              S-L
+            </text>
+            <text
+              x={garmentAnchors.shoulders.right.x}
+              y={garmentAnchors.shoulders.right.y - 10}
+              fill="#b45309"
+              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
+            >
+              S-R
+            </text>
+          </g>
+        )}
+      </svg>
+    </div>
+
+    {/* Numerical summary */}
+    <h4>Torso Measurements</h4>
+    <p>
+      Number of measured rows: {torsoRows.length}
+    </p>
+    <p>
+      Top of measured region: {torsoRows[0].y} px
+    </p>
+    <p>
+      Bottom of measured region: {torsoRows[torsoRows.length - 1].y} px
+    </p>
+    <p>
+      Narrowest measured width: {
+        Math.min(...torsoRows.map((row) => row.width)).toFixed(1)
+      } px
+    </p>
+    <p>
+      Widest measured width: {
+        Math.max(...torsoRows.map((row) => row.width)).toFixed(1)
+      } px
+    </p>
+  </div>
+)}
+      {garment && garmentPartMask && !isAnalyzingMask &&
+        !maskAnalysisError && garmentBounds.length === 0 && (
+          <p>No garment regions were detected.</p>
+        )}
+
+      {garment && garmentBounds.length > 0 && (
+        <div style={{ margin: "20px 0" }}>
+          <h3>Garment Boundaries</h3>
+          {/* Original shirt with bounding boxes */}
+          <div style={{
+            position: "relative",
+            width: "100%",
+            maxWidth: 400
+          }}>
+            <img
+              src={garment.src}
+              alt="Garment"
+              style={{
+                display: "block",
+                width: "100%",
+                height: "auto"
+              }}
+            />
+            {garmentBounds.map((region) => (
+              <div
+                key={region.part}
+                style={{
+                  position: "absolute",
+                  left: `${region.leftPercent}%`,
+                  top: `${region.topPercent}%`,
+                  width: `${region.widthPercent}%`,
+                  height: `${region.heightPercent}%`,
+                  border: `2px solid ${GARMENT_PART_INFO[region.part].color}`,
+                  boxSizing: "border-box",
+                  pointerEvents: "none"
+                }}
+              >
+                <span style={{
+                  background: GARMENT_PART_INFO[region.part].color,
+                  color: "#fff",
+                  fontSize: 10
+                }}>
+                  {GARMENT_PART_INFO[region.part].label}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Numerical measurements */}
+          <h4>Measurements</h4>
+          {garmentBounds.map((region) => (
+            <p key={region.part}>
+              <strong>
+                {GARMENT_PART_INFO[region.part].label}
+              </strong>
+              {" — "}
+              {region.width} × {region.height} px
+              {" ("}
+              {region.pixelCount.toLocaleString()} pixels
+              {")"}
+            </p>
+          ))}
+        </div>
+      )}
+      {garmentProfiles && !isAnalyzingMask && <>
+      <h4>Garment Anchor Points</h4>
+      {/* Neckline coordinates */}
+      {garmentAnchors?.neckline ? (
+        <div>
+          <strong>Neckline</strong>
+          <p>
+            Left: (
+            {garmentAnchors.neckline.left.x},
+            {garmentAnchors.neckline.left.y}
+            )
+          </p>
+          <p>
+            Right:(
+            {garmentAnchors.neckline.right.x},
+            {garmentAnchors.neckline.right.y}
+            )
+          </p>
+        </div>
+      ) : (
+        <p>Neckline opening not detected.</p>
+      )}
+      {/* Shoulder coordinates */}
+      {garmentAnchors?.shoulders ? (
+        <div>
+          <strong>Shoulders</strong>
+          <p>
+            Left: (
+            {garmentAnchors.shoulders.left.x},
+            {garmentAnchors.shoulders.left.y}
+            )
+          </p>
+          <p>
+            Right: (
+            {garmentAnchors.shoulders.right.x},
+            {garmentAnchors.shoulders.right.y}
+            )
+          </p>
+        </div>
+      ) : (
+        <p>Garment shoulder points not detected.</p>
+      )}
+      <h4>Garment Shape Profiles</h4>
+      <p>
+        Neckline profile points:{" "}
+        {garmentProfiles?.neckline.length ?? 0}
+      </p>
+      <p>
+        Left shoulder profile points:{" "}
+        {garmentProfiles?.shoulders.left.length ?? 0}
+      </p>
+      <p>
+        Right shoulder profile points:{" "}
+        {garmentProfiles?.shoulders.right.length ?? 0}
+      </p>
+      </>}
+
+
+    {/* Open the existing garment segmentation editor */}
+
+    {/* EXISTING AUTOMATIC GARMENT SEGMENTATION EDITOR */}
+    {showPartPainter && garment && (
+      <GarmentPartPainter
+        imageSrc={garment.src}
+        onSave={handleGarmentMaskSaved}
+        onContinue={() => setShowPartPainter(false)}
+        onClose={() => setShowPartPainter(false)}
+        continueLabel="Use Garment Mask"
+      />
+    )}
+    </div>
+  );
+}

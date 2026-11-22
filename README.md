@@ -1,87 +1,52 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# DesignIt team development baseline
 
-## Getting Started
+This repository starts from [lavnalla/designit2](https://github.com/lavnalla/designit2) and adds the supplied standalone Three.js warp experiment and garment-mask geometry helpers. Original source history and attribution are retained.
 
-First, run the development server:
+## Local quick start
+
+Use Node.js 24 (the version in `.nvmrc`). Start with the [Ubuntu and Windows setup guide](docs/TEAM_SETUP.md) if the tools are not installed.
+
+Ubuntu, from the repository folder:
 
 ```bash
+nvm install
+nvm use
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Windows PowerShell, after installing Git and Node.js 24:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-## Browser Extension
-
-The repo includes an unpacked browser extension at `public/designit-extension`.
-
-To install it in Chrome or Edge:
-
-```text
-1. Open the browser extensions page.
-2. Turn on Developer mode.
-3. Choose Load unpacked.
-4. Select the public/designit-extension folder.
+```powershell
+Set-Location "$HOME/designit-team"
+npm.cmd ci
+npm.cmd run dev
 ```
 
-After installation, right-click any image and choose `Open in DesignIt`. The extension opens Studio with the image preloaded into Source through `/studio?source=...`.
+Open **http://localhost:3000/overlay-warp** for the experiment or **http://localhost:3000/studio** for the existing editor. Each teammate runs these commands on their own computer; their `localhost` address refers to their own server.
 
-## Python Dependencies
+- [Create the shared GitHub repository and onboard teammates](docs/TEAM_SETUP.md)
+- [Warp lab behavior, limitations, and browser checks](docs/OVERLAY_WARP.md)
+- [Integration provenance and validation](docs/INTEGRATION_NOTES.md)
+- [Original project README](docs/UPSTREAM_README.md)
 
-Some Studio features use local Python helpers, including source article detection.
+## Scope of the experiment
 
-Install the Python dependencies with:
+The warp lab remains a separate route. It uses a textured 20-by-20 Three.js plane, manual placement and warp sliders, and the existing GarmentPartPainter. The helper measures the approved mask for display. The **Align to demo shoulders** button uses fixed demo points; automatic body detection and profile-driven mesh fitting are future integration work. The existing Studio try-on implementation is not replaced.
+
+Use **Load illustrated demo pair** to inspect the mesh without uploading photos. Local uploads accept PNG, JPEG, and WebP files up to 20 MB each. A transparent garment PNG gives the cleanest overlay.
+
+## Checks
 
 ```bash
-pip install -r requirements.txt
+npm run check:overlay
+npm run build
 ```
 
-Required packages currently include:
+In PowerShell, use `npm.cmd run check:overlay` and `npm.cmd run build`.
 
-- `numpy`
-- `Pillow`
-- `torch`
-- `torchvision`
-- `transformers`
+`check:overlay` runs the new geometry tests, lint, and a strict TypeScript check for the overlay dependency tree. It does not certify the entire legacy application. The upstream Next.js configuration currently skips full-project TypeScript build errors; that behavior is recorded in the integration notes rather than silently treating a successful build as a global type check.
 
-If article detection fails with `ModuleNotFoundError: No module named 'torch'` or a `SegformerImageProcessor requires the Torchvision library` import error, your Python environment is missing these dependencies.
+## Optional services
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Environment Variables
-
-Create a `.env.local` file in the project root with your Google advertising IDs:
-
-```bash
-NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT=ca-pub-your-client-id
-NEXT_PUBLIC_GOOGLE_ADSENSE_HOME_SLOT=your-homepage-ad-slot
-NEXT_PUBLIC_GOOGLE_ADS_ID=AW-your-google-ads-id
-```
-
-Notes:
-
-- `NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT` is your AdSense publisher ID.
-- `NEXT_PUBLIC_GOOGLE_ADSENSE_HOME_SLOT` is the ad unit slot used on the homepage.
-- `NEXT_PUBLIC_GOOGLE_ADS_ID` is optional and only needed if you want Google Ads conversion tracking.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+No account credentials or Python process are needed for the warp lab. `.env.example` lists optional development-only configuration for other routes. `.env.local`, `node_modules`, and `.next` stay on each developer's machine.
