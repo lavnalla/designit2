@@ -25,11 +25,6 @@ npm.cmd run dev
 
 Open **http://localhost:3000/overlay-warp** for the experiment or **http://localhost:3000/studio** for the existing editor. Each teammate runs these commands on their own computer; their `localhost` address refers to their own server.
 
-- [Create the shared GitHub repository and onboard teammates](docs/TEAM_SETUP.md)
-- [Warp lab behavior, limitations, and browser checks](docs/OVERLAY_WARP.md)
-- [Integration provenance and validation](docs/INTEGRATION_NOTES.md)
-- [Original project README](docs/UPSTREAM_README.md)
-
 ## Scope of the experiment
 
 The warp lab remains a separate route. It uses a textured 20-by-20 Three.js plane, manual placement and warp sliders, and the existing GarmentPartPainter. The helper measures the approved mask for display. The **Align to demo shoulders** button uses fixed demo points; automatic body detection and profile-driven mesh fitting are future integration work. The existing Studio try-on implementation is not replaced.
