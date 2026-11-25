@@ -3,15 +3,18 @@ import assert from "node:assert/strict";
 import {
   extractGarmentBounds, extractTorsoRowBoundaries,
   extractGarmentAnchorPoints, extractGarmentShapeProfiles,
+  extractGarmentVertexParts, measureGarmentCutout, measureGarmentMask,
 } from "../src/lib/garmentBounds.ts";
 
 // Pixel fixtures exercise the measurement algorithms without a browser dependency.
 // Real image decoding and WebGL rendering still need the documented browser smoke test.
 let fixtures;
+let canvasReads;
 let oldImage;
 let oldDocument;
 beforeEach(() => {
   fixtures = new Map();
+  canvasReads = 0;
   oldImage = globalThis.Image;
   oldDocument = globalThis.document;
   globalThis.Image = class {
@@ -29,7 +32,10 @@ beforeEach(() => {
       let image;
       return { getContext: () => ({
         drawImage: (loaded) => { image = loaded; },
-        getImageData: () => ({ data: image.data }),
+        getImageData: () => {
+          canvasReads += 1;
+          return { data: image.data.slice() };
+        },
       }) };
     },
   };
@@ -111,4 +117,58 @@ test("empty masks return empty measurements and absent anchors", async () => {
 
 test("image load failures are reported to the caller", async () => {
   await assert.rejects(extractGarmentBounds("missing"), /Could not load garment mask/);
+});
+
+test("measures a saved mask with one canvas read and preserves the legacy results", async () => {
+  const key = fixture(30, 32, ({ rect }) => {
+    rect(4, 3, 9, 10, [0, 255, 0, 255]);
+    rect(20, 3, 25, 10, [0, 255, 0, 255]);
+    rect(4, 11, 25, 29, [0, 255, 0, 255]);
+  });
+  const result = await measureGarmentMask(key);
+  assert.equal(canvasReads, 1);
+  assert.deepEqual(result.mask, { data: fixtures.get(key).data, width: 30, height: 32 });
+  assert.deepEqual(result.bounds, await extractGarmentBounds(key));
+  assert.deepEqual(result.rows, await extractTorsoRowBoundaries(key));
+  assert.deepEqual(result.anchors, await extractGarmentAnchorPoints(key));
+  assert.deepEqual(result.profiles, await extractGarmentShapeProfiles(key));
+});
+
+test("measures a cutout's alpha without padding or upper-body landmarks", () => {
+  const key = fixture(12, 14, ({ rect, pixel }) => {
+    rect(3, 2, 8, 11, [20, 58, 95, 255]);
+    pixel(0, 0, [0, 255, 0, 63]);
+  });
+  const image = fixtures.get(key);
+  const originalPixels = image.data.slice();
+  const result = measureGarmentCutout(image);
+  assert.equal(result.bounds.length, 1);
+  const [body] = result.bounds;
+  assert.deepEqual([body.part, body.minX, body.maxX, body.minY, body.maxY], ["body", 3, 8, 2, 11]);
+  assert.deepEqual([result.rows[0].y, result.rows.at(-1).y], [2, 11]);
+  assert.deepEqual(result.anchors, { neckline: null, shoulders: null });
+  assert.deepEqual(result.profiles, { neckline: [], shoulders: { left: [], right: [] } });
+  assert.deepEqual(image.data, originalPixels);
+});
+
+test("rejects opaque, empty, or too sparse cutouts", () => {
+  const opaque = fixture(6, 6, ({ rect }) => rect(0, 0, 5, 5, [0, 255, 0, 255]));
+  const empty = fixture(6, 6, () => {});
+  const sparse = fixture(6, 6, ({ pixel }) => pixel(3, 3, [0, 255, 0, 255]));
+  for (const key of [opaque, empty, sparse]) {
+    assert.equal(measureGarmentCutout(fixtures.get(key)), null);
+  }
+});
+
+test("maps mesh UVs to mask regions with the vertical axis flipped", async () => {
+  const key = fixture(3, 2, ({ pixel }) => {
+    pixel(0, 0, [15, 220, 10, 255]); // Blended Body pixel.
+    pixel(1, 0, [120, 120, 120, 255]); // Unknown colour.
+    pixel(2, 0, [255, 0, 0, 255]);
+    pixel(0, 1, [0, 0, 255, 255]);
+    pixel(2, 1, [255, 255, 0, 63]); // Below the alpha threshold.
+  });
+  const { mask } = await measureGarmentMask(key);
+  const uv = new Float32Array([-0.1, 1.1, 0.5, 1, 1, 1, 0, 0, 1, 0]);
+  assert.deepEqual(extractGarmentVertexParts(mask, uv), ["body", null, "arm", "neck", null]);
 });

@@ -9,18 +9,24 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import * as THREE from "three";
 import Link from "next/link";
-import { DEMO_POSE as mockPose, getDemoAlignment, warpGridVertex } from "../../src/lib/overlayWarp";
+import {
+  DEFAULT_WAIST_POSITION,
+  DEMO_LEG_POINTS,
+  DEMO_POSE,
+  getDemoAlignment,
+  getPantsAlignment,
+  makeWarpWeights,
+  MAX_GARMENT_LENGTH,
+  MIN_GARMENT_LENGTH,
+  warpGridVertex,
+} from "../../src/lib/overlayWarp";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
 import {
-  extractGarmentBounds,
-  extractTorsoRowBoundaries,
-  extractGarmentAnchorPoints,
-  extractGarmentShapeProfiles,
+  extractGarmentVertexParts,
   GARMENT_PART_INFO,
-  type GarmentPartBounds,
-  type GarmentRowBoundary,
-  type GarmentAnchorPoints,
-  type GarmentShapeProfiles,
+  measureGarmentCutout,
+  measureGarmentMask,
+  type GarmentMeasurements,
 } from "../../src/lib/garmentBounds";
 
 const buttonStyle: CSSProperties = {
@@ -28,9 +34,9 @@ const buttonStyle: CSSProperties = {
   borderRadius: 6, padding: "10px 14px", cursor: "pointer", margin: "6px 0",
 };
 
-//temporary body points for testing, hardcoded rn
+type Placement = ReturnType<typeof getDemoAlignment>;
 
-export default function OverlayWarp() { //info about one detected garment region
+export default function OverlayWarp() {
   //references to HTML elements and Three.js objects
   const mountRef = useRef<HTMLDivElement>(null);
   const meshRef = useRef<THREE.Mesh | null>(null);
@@ -49,14 +55,8 @@ export default function OverlayWarp() { //info about one detected garment region
   //controls whether the garment editing window is open
   //garment segmentation
   const [showPartPainter, setShowPartPainter] = useState(false);
-  const [garmentPartMask, setGarmentPartMask] = useState<string | null>(null);
-  const [garmentBounds, setGarmentBounds] =useState<GarmentPartBounds[]>([]);
-  //stores the row-by-row torso measurements
-  const [torsoRows, setTorsoRows] = useState<GarmentRowBoundary[]>([]);
-  //stores the neckline and shoulder anchor points
-  const [garmentAnchors, setGarmentAnchors] = useState<GarmentAnchorPoints | null>(null);
-  //stores the extracted neckline and shoulder profiles
-  const [garmentProfiles, setGarmentProfiles] = useState<GarmentShapeProfiles | null>(null);
+  const [hasSavedMask, setHasSavedMask] = useState(false);
+  const [measurements, setMeasurements] = useState<GarmentMeasurements | null>(null);
   const [isAnalyzingMask, setIsAnalyzingMask] = useState(false);
   const [maskAnalysisError, setMaskAnalysisError] =
     useState<string | null>(null);
@@ -65,8 +65,12 @@ export default function OverlayWarp() { //info about one detected garment region
   const [y, setY] = useState(0.35); //vertical
   const [scale, setScale] = useState(0.5); //garment size
   const [rotation, setRotation] = useState(0); //garment rotation in deg
+  const [fittedPlacement, setFittedPlacement] = useState<Placement | null>(null);
   //warp parameters
   const [waist, setWaist] = useState(0);   //how much the shirt narrows at the waist
+  const [waistPosition, setWaistPosition] = useState(DEFAULT_WAIST_POSITION);
+  const [lengthScale, setLengthScale] = useState(1);
+  const [pantsLengthAnchor, setPantsLengthAnchor] = useState<number | null>(null);
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
@@ -75,14 +79,21 @@ export default function OverlayWarp() { //info about one detected garment region
   const W = person ? Math.min(600, person.naturalWidth) : 600;
   //height is calculated to maintain the original aspect ratio of the person img
   const H = person ? Math.round((W * person.naturalHeight) / person.naturalWidth) : 400;
-  //load an image from a file input and call set() with the loaded image
+
+  const garmentBounds = measurements?.bounds ?? [];
+  const torsoRows = measurements?.rows ?? [];
+  const garmentAnchors = measurements?.anchors;
+  const garmentProfiles = measurements?.profiles;
+  // The pants button can use cutout measurements immediately. The debug
+  // outline appears after the editor has saved a mask and closed.
+  const showMeasurements = hasSavedMask && !showPartPainter && !isAnalyzingMask;
+
   const clearGarmentAnalysis = () => {
     maskRequestRef.current += 1;
-    setGarmentPartMask(null);
-    setGarmentBounds([]);
-    setTorsoRows([]);
-    setGarmentAnchors(null);
-    setGarmentProfiles(null);
+    setHasSavedMask(false);
+    setMeasurements(null);
+    setLengthScale(1);
+    setPantsLengthAnchor(null);
     setMaskAnalysisError(null);
     setIsAnalyzingMask(false);
     setShowPartPainter(false);
@@ -167,51 +178,69 @@ export default function OverlayWarp() { //info about one detected garment region
     }
   };
 
-  //called when GarmentPartPainter saves its mask
-  //receive the corrected mask from GarmentPartPainter
-  const handleGarmentMaskSaved = (maskDataUrl: string) => {
+  const handleGarmentMaskSaved = async (maskDataUrl: string) => {
     const request = ++maskRequestRef.current;
-    setGarmentPartMask(maskDataUrl);//save the segmentation mask
-    //clear previous results
-    setGarmentBounds([]);
-    setTorsoRows([]);
-    setGarmentAnchors(null);
-    setGarmentProfiles(null);
+    setHasSavedMask(true);
+    setMeasurements(null);
     setMaskAnalysisError(null);
     setIsAnalyzingMask(true);
 
-    //run all four geometry extraction functions
-    Promise.all([
-      extractGarmentBounds(maskDataUrl),
-      extractTorsoRowBoundaries(maskDataUrl),
-      extractGarmentAnchorPoints(maskDataUrl),
-      extractGarmentShapeProfiles(maskDataUrl)
-    ])
-      .then(([bounds, rows, anchors, profiles]) => {
-        if (request !== maskRequestRef.current) return;
-        setGarmentBounds(bounds);
-        setTorsoRows(rows);
-        setGarmentAnchors(anchors);
-        setGarmentProfiles(profiles);
-      })
-      .catch((error: unknown) => {
-        if (request !== maskRequestRef.current) return;
-        console.error("Garment geometry analysis failed:", error);
-        setMaskAnalysisError(error instanceof Error ? error.message: "Could not analyze garment.");
-      })
-      .finally(() => {
-        if (request === maskRequestRef.current) setIsAnalyzingMask(false);
-      });
+    try {
+      const saved = await measureGarmentMask(maskDataUrl);
+      if (request !== maskRequestRef.current) return;
+      setMeasurements(saved);
+    } catch (error) {
+      if (request !== maskRequestRef.current) return;
+      console.error("Garment geometry analysis failed:", error);
+      setMaskAnalysisError(error instanceof Error ? error.message : "Could not analyze garment.");
+    } finally {
+      if (request === maskRequestRef.current) setIsAnalyzingMask(false);
+    }
   };
 
-  //automatically position the garment using shoulder points
-  const autoAlign = () => {
-    if(!person || !garment) return;
-    const placement = getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight);
+  const applyPlacement = (placement: Placement) => {
     setX(placement.x);
     setY(placement.y);
     setScale(placement.scale);
     setRotation(placement.rotation);
+    setFittedPlacement(placement);
+  };
+
+  const resetWarp = () => {
+    setWaist(0);
+    setWaistPosition(DEFAULT_WAIST_POSITION);
+    setLengthScale(1);
+    setPantsLengthAnchor(null);
+    setHem(0);
+    setSlope(0);
+  };
+
+  const autoAlign = () => {
+    if (!person || !garment || isAnalyzingMask) return;
+    applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, garmentAnchors?.shoulders));
+  };
+
+  const fitPants = () => {
+    if (!person || !garment || isAnalyzingMask) return;
+
+    // Start with the saved rows, or measure an already-transparent cutout.
+    // Both inputs provide garment pixels in the same coordinate system.
+    let fitRows = torsoRows;
+    if (fitRows.length === 0) {
+      try {
+        // Keep these fallback rows separate from the painted mask preview.
+        fitRows = measureGarmentCutout(garment)?.rows ?? [];
+      } catch (error) {
+        console.error("Could not measure the garment cutout:", error);
+        setMaskAnalysisError("Could not measure the cutout. Fitting using the full image size.");
+      }
+    }
+
+    const fit = getPantsAlignment(W, H, garment.naturalWidth, garment.naturalHeight, fitRows);
+    resetWarp();
+    applyPlacement(fit);
+    setLengthScale(fit.lengthScale);
+    setPantsLengthAnchor(fit.lengthAnchor);
   };
 
   //build the 3D scene whenever a new photo or garment is loaded
@@ -306,12 +335,33 @@ export default function OverlayWarp() { //info about one detected garment region
     //garment's aspect ratio
     const aspect = garment.naturalHeight / garment.naturalWidth;
     //position attribute, (x,y,z) of every grid vertex
-    const pos = (mesh.geometry as THREE.PlaneGeometry).attributes.position;
+    const geometry = mesh.geometry as THREE.PlaneGeometry;
+    const pos = geometry.attributes.position;
+    const rows = measurements?.rows;
+    const torsoCenter = rows?.length
+      ? rows.reduce((sum, row) => sum + row.centerX, 0) / rows.length / garment.naturalWidth - 0.5
+      : 0;
+    // Keep the fitted waistband in place while the editor measures a new mask.
+    const lengthAnchor = pantsLengthAnchor ?? ((rows?.[0]?.y ?? 0) / garment.naturalHeight);
+    const parts = measurements ? extractGarmentVertexParts(measurements.mask, geometry.attributes.uv.array) : null;
+
+    // One more point than squares. Use the team's actual grid width so
+    // smoothing follows neighbors on the same row.
+    const columns = geometry.parameters.widthSegments + 1;
+    const bodyWeights = parts && makeWarpWeights(parts, columns, (part) => part === "body");
+    const shoulderWeights = parts && makeWarpWeights(parts, columns, (part) => part !== "neck");
 
     for (let i = 0; i < pos.count; i++) {
       const ox = original[i * 3];     //-0.5 (left edge) to 0.5 (right edge)
       const oy = original[i * 3 + 1]; //top of the shirt is +aspect/2, bottom is -aspect/2
-      const warped = warpGridVertex(ox, oy, aspect, waist, hem, slope);
+      const warped = warpGridVertex(ox, oy, aspect, waist, hem, slope, {
+        waistPosition,
+        torsoCenter,
+        lengthScale,
+        lengthAnchor,
+        bodyWeight: bodyWeights?.[i],
+        shoulderWeight: shoulderWeights?.[i],
+      });
       pos.setXYZ(i, warped.x, warped.y, 0);
     }
     pos.needsUpdate = true;
@@ -319,13 +369,15 @@ export default function OverlayWarp() { //info about one detected garment region
     //show grid lines if the checkbox is checked, otherwise hide them
     (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
     renderRef.current();
-  }, [waist, hem, slope, showGrid, person, garment]);
+  }, [waist, waistPosition, lengthScale, pantsLengthAnchor, hem, slope, showGrid, person, garment, measurements]);
 
   //helper function to create a slider input with a label
-  const slider = (label: string, value: number, set: (v: number) => void, min: number, max: number, step: number) => (
+  // An image with large transparent margins can need a fit outside the
+  // default slider range. Include the last fit so the control can show it.
+  const slider = (label: string, value: number, set: (v: number) => void, min: number, max: number, step: number, fit = value) => (
     <label style={{ display: "block", margin: "6px 0" }}>
       {label}: {value.toFixed(2)}
-      <input type="range" min={min} max={max} step={step} value={value}
+      <input type="range" min={Math.min(min, fit)} max={Math.max(max, fit)} step={step} value={value}
         onChange={(e) => set(Number(e.target.value))} style={{ width: "100%" }} />
     </label>
   );
@@ -334,7 +386,7 @@ export default function OverlayWarp() { //info about one detected garment region
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <Link href="/studio">← Back to Studio</Link>
       <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Overlay warp lab</h1>
-      <p style={{ margin: "12px 0" }}>Standalone experiment. Alignment uses fixed demo shoulder points, not detected body landmarks. The measured garment profiles are shown for inspection; they do not yet drive the mesh.</p>
+      <p style={{ margin: "12px 0" }}>Fit tops or full-length pants using the demo body points. Saved garment regions guide alignment and warp controls.</p>
       <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
       <p><label>Person photo: <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { load(e.target.files?.[0], "person"); e.target.value = ""; }} /></label>
@@ -381,8 +433,8 @@ export default function OverlayWarp() { //info about one detected garment region
           </button>
         </div>}
         <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
-        {/* Display temporary shoulder points */}
-        {person && Object.entries(mockPose).map(([name, point]) => (
+        {/* The dots stay on the photo as the garment moves around them. */}
+        {person && Object.entries({ ...DEMO_POSE, ...DEMO_LEG_POINTS }).map(([name, point]) => (
           <div
             key={name}
             style={{
@@ -409,30 +461,36 @@ export default function OverlayWarp() { //info about one detected garment region
       <button
         style={buttonStyle}
         onClick={autoAlign}
-        disabled={!person || !garment}
+        disabled={!person || !garment || isAnalyzingMask}
       >
         Align to demo shoulders
       </button>
-      {slider("x", x, setX, 0, 1, 0.01)}
-      {slider("y", y, setY, 0, 1, 0.01)}
-      {slider("size", scale, setScale, 0.1, 1.5, 0.01)}
-      {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5)}
+      {" "}
+      <button style={buttonStyle} onClick={fitPants} disabled={!person || !garment || isAnalyzingMask}>
+        Fit Pants (test hips and ankles)
+      </button>
+      {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
+      {slider("y", y, setY, 0, 1, 0.01, fittedPlacement?.y)}
+      {slider("size", scale, setScale, 0.1, 1.5, 0.01, fittedPlacement?.scale)}
+      {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5, fittedPlacement?.rotation)}
 
       <h4>Warp</h4>
+      {slider("length (1.00 = original)", lengthScale, setLengthScale, MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01)}
       {slider("waist narrowing", waist, setWaist, 0, 0.5, 0.01)}
+      {slider("waist position", waistPosition, setWaistPosition, 0.25, 0.8, 0.01)}
       {slider("hem width", hem, setHem, -0.3, 0.5, 0.01)}
       {slider("shoulder slope", slope, setSlope, -0.1, 0.25, 0.01)}
       <label style={{ display: "block", margin: "6px 0" }}>
         <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Show grid
       </label>
-      <button style={buttonStyle} onClick={() => { setWaist(0); setHem(0); setSlope(0); }}>Reset warp</button>
+      <button style={buttonStyle} onClick={resetWarp}>Reset warp</button>
       </fieldset>
       </section>
       <h2 style={{ fontSize: 22, fontWeight: 700 }}>Garment analysis</h2>
-      {!garmentPartMask && <p>{garment
+      {!hasSavedMask && <p>{garment
         ? "No mask analyzed yet. Choose Edit Garment Regions, mark the main garment as Body (green), then choose Use Garment Mask. Image uploads alone do not produce profile measurements."
         : "Load a garment first. Profile measurements appear after you edit and save its garment regions."}</p>}
-      {garmentProfiles && !isAnalyzingMask && torsoRows.length === 0 && (
+      {showMeasurements && garmentProfiles && torsoRows.length === 0 && (
         <p role="alert">The saved mask has no usable green Body region. Open Edit Garment Regions, paint the main garment as Body (green), and choose Use Garment Mask again.</p>
       )}
       {/* GARMENT BOUNDARY RESULTS */}
@@ -445,7 +503,7 @@ export default function OverlayWarp() { //info about one detected garment region
 
 {/* ROW-BY-ROW TORSO BOUNDARIES */}
 
-{garment && torsoRows.length > 0 && (
+{garment && showMeasurements && torsoRows.length > 0 && (
   <div style={{ marginTop: 25 }}>
     <h3>Torso Row-by-Row Analysis</h3>
     <p>
@@ -671,12 +729,12 @@ export default function OverlayWarp() { //info about one detected garment region
     </p>
   </div>
 )}
-      {garment && garmentPartMask && !isAnalyzingMask &&
+      {garment && showMeasurements &&
         !maskAnalysisError && garmentBounds.length === 0 && (
           <p>No garment regions were detected.</p>
         )}
 
-      {garment && garmentBounds.length > 0 && (
+      {garment && showMeasurements && garmentBounds.length > 0 && (
         <div style={{ margin: "20px 0" }}>
           <h3>Garment Boundaries</h3>
           {/* Original shirt with bounding boxes */}
@@ -735,7 +793,7 @@ export default function OverlayWarp() { //info about one detected garment region
           ))}
         </div>
       )}
-      {garmentProfiles && !isAnalyzingMask && <>
+      {showMeasurements && garmentProfiles && <>
       <h4>Garment Anchor Points</h4>
       {/* Neckline coordinates */}
       {garmentAnchors?.neckline ? (

@@ -27,7 +27,7 @@ Open **http://localhost:3000/overlay-warp** for the experiment or **http://local
 
 ## Scope of the experiment
 
-The warp lab remains a separate route. It uses a textured 20-by-20 Three.js plane, manual placement and warp sliders, and the existing GarmentPartPainter. The helper measures the approved mask for display. The **Align to demo shoulders** button uses fixed demo points; automatic body detection and profile-driven mesh fitting are future integration work. The existing Studio try-on implementation is not replaced.
+The standalone warp lab uses a textured 20-by-20 Three.js plane and fixed demo body points. **Align to demo shoulders** can use garment shoulder points from a saved mask. The mask also helps keep waist, hem, and shoulder adjustments in the intended regions. **Fit Pants** uses the saved measurements or the visible edges of a transparent cutout, and the length slider moves the cuffs around the waistband. The waist position sets the height of the dress waist and moves the start of the hem flare below it.
 
 Use **Load illustrated demo pair** to inspect the mesh without uploading photos. Local uploads accept PNG, JPEG, and WebP files up to 20 MB each. A transparent garment PNG gives the cleanest overlay.
 
