@@ -20,7 +20,52 @@ export const MAX_GARMENT_LENGTH = 1.35;
 
 type Point = { x: number; y: number };
 type PointPair = { left: Point; right: Point };
+type ShoulderImage = { width: number; height: number; shoulders: PointPair };
 type GarmentRow = { y: number; leftX: number; rightX: number; width: number };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readShoulderPoint(value: unknown, field: string): Point {
+  if (isRecord(value)) {
+    const { x, y } = value;
+    if (typeof x === "number" && x >= 0 && x <= 1 && typeof y === "number" && y >= 0 && y <= 1) {
+      return { x, y };
+    }
+  }
+  throw new Error(`Shoulder JSON needs ${field} with x and y between 0 and 1.`);
+}
+
+export function parsePersonShoulderJson(value: unknown): { width: number; height: number; shoulders: PointPair } {
+  if (!isRecord(value)) {
+    throw new Error("Expected a shoulder JSON object with image and anchors.");
+  }
+
+  const { image, anchors } = value;
+  if (!isRecord(image) ||
+      typeof image.width !== "number" || !Number.isFinite(image.width) || image.width <= 0 ||
+      typeof image.height !== "number" || !Number.isFinite(image.height) || image.height <= 0) {
+    throw new Error("Shoulder JSON needs positive numbers for image.width and image.height.");
+  }
+  if (!isRecord(anchors)) {
+    throw new Error("Shoulder JSON needs an anchors object with shoulderLeft and shoulderRight.");
+  }
+
+  // Use the points measured as fractions of the photo. The fitting math
+  // will calculate distances and angles from them for the current preview.
+  const first = readShoulderPoint(anchors.shoulderLeft, "anchors.shoulderLeft");
+  const second = readShoulderPoint(anchors.shoulderRight, "anchors.shoulderRight");
+  if (first.x === second.x && first.y === second.y) {
+    throw new Error("Shoulder JSON needs two distinct shoulder points.");
+  }
+
+  // The garment fit expects the left and right sides as seen in the photo.
+  const shoulders = first.x <= second.x
+    ? { left: first, right: second }
+    : { left: second, right: first };
+  return { width: image.width, height: image.height, shoulders };
+}
 
 function checkImageDimensions(...dimensions: number[]) {
   if (!dimensions.every((n) => Number.isFinite(n) && n > 0)) {
@@ -58,16 +103,26 @@ function alignPointPairs(
   };
 }
 
-export function getDemoAlignment(
+export function getShoulderAlignment(
   personWidth: number,
   personHeight: number,
   garmentWidth: number,
   garmentHeight: number,
+  personShoulders: PointPair,
   garmentShoulders?: PointPair | null,
 ) {
   checkImageDimensions(personWidth, personHeight, garmentWidth, garmentHeight);
-  const left = { x: DEMO_POSE.leftShoulder.x * personWidth, y: DEMO_POSE.leftShoulder.y * personHeight };
-  const right = { x: DEMO_POSE.rightShoulder.x * personWidth, y: DEMO_POSE.rightShoulder.y * personHeight };
+
+  // Person points are fractions of the photo. Convert each axis to pixels
+  // before measuring the angle so tall and wide photos both fit correctly.
+  const left = { x: personShoulders.left.x * personWidth, y: personShoulders.left.y * personHeight };
+  const right = { x: personShoulders.right.x * personWidth, y: personShoulders.right.y * personHeight };
+  const personSpan = Math.hypot(right.x - left.x, right.y - left.y);
+  if (!Number.isFinite(personSpan) || personSpan === 0) {
+    throw new Error("Person shoulder points must be finite and distinct.");
+  }
+
+  // Garment shoulder points from the saved mask are already in pixels.
   if (garmentShoulders) {
     const span = Math.hypot(
       garmentShoulders.right.x - garmentShoulders.left.x,
@@ -78,13 +133,74 @@ export function getDemoAlignment(
     }
   }
 
-  // Keep the original demo fit as a fallback when the mask has no usable shoulders.
-  const width = Math.hypot(right.x - left.x, right.y - left.y) * 1.8;
+  // Estimate the full garment width when the mask has no usable shoulder points.
+  const width = personSpan * 1.8;
   return {
     x: (left.x + right.x) / (2 * personWidth),
     y: ((left.y + right.y) / 2 + width * (garmentHeight / garmentWidth) * 0.35) / personHeight,
     scale: width / personWidth,
     rotation: Math.atan2(right.y - left.y, right.x - left.x) * 180 / Math.PI,
+  };
+}
+
+export function getDemoAlignment(
+  personWidth: number,
+  personHeight: number,
+  garmentWidth: number,
+  garmentHeight: number,
+  garmentShoulders?: PointPair | null,
+) {
+  return getShoulderAlignment(
+    personWidth,
+    personHeight,
+    garmentWidth,
+    garmentHeight,
+    { left: DEMO_POSE.leftShoulder, right: DEMO_POSE.rightShoulder },
+    garmentShoulders,
+  );
+}
+
+export function getShirtHemFit(
+  photo: ShoulderImage,
+  shirt: ShoulderImage & { hem: Point },
+  targetHemY: number,
+) {
+  const { left, right } = shirt.shoulders;
+  const shoulderWidth = right.x - left.x;
+  if (!Number.isFinite(shoulderWidth) || shoulderWidth < 1) return null;
+
+  // Use the line through both shirt shoulders as the fixed edge of the warp.
+  const lengthAnchorSlope = (right.y - left.y) / shoulderWidth;
+  const shoulderYAtHemX = left.y + (shirt.hem.x - left.x) * lengthAnchorSlope;
+  const shoulderYAtCenter = left.y + (shirt.width / 2 - left.x) * lengthAnchorSlope;
+  const lengthInShirt = shirt.hem.y - shoulderYAtHemX;
+  if (!Number.isFinite(lengthInShirt) || lengthInShirt <= 0) return null;
+
+  const placement = getShoulderAlignment(
+    photo.width, photo.height, shirt.width, shirt.height, photo.shoulders, shirt.shoulders,
+  );
+  const radians = placement.rotation * Math.PI / 180;
+  const pixelScale = placement.scale * photo.width / shirt.width;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+
+  // Measure both distances in the preview. Rotation can affect where the hem lands.
+  const shoulderYInPhoto = placement.y * photo.height + pixelScale * (
+    (shirt.hem.x - shirt.width / 2) * sin + (shoulderYAtHemX - shirt.height / 2) * cos
+  );
+  const currentLength = lengthInShirt * pixelScale * cos;
+  const targetLength = targetHemY * photo.height - shoulderYInPhoto;
+  if (!Number.isFinite(currentLength) || currentLength <= 0 ||
+      !Number.isFinite(targetLength) || targetLength <= 0) return null;
+
+  const requiredScale = targetLength / currentLength;
+  const lengthScale = Math.min(MAX_GARMENT_LENGTH, Math.max(MIN_GARMENT_LENGTH, requiredScale));
+  return {
+    ...placement,
+    lengthScale,
+    lengthAnchor: shoulderYAtCenter / shirt.height,
+    lengthAnchorSlope,
+    lengthLimited: lengthScale !== requiredScale,
   };
 }
 
@@ -155,6 +271,7 @@ type WarpOptions = {
   torsoCenter?: number;
   lengthScale?: number;
   lengthAnchor?: number;
+  lengthAnchorSlope?: number;
   bodyWeight?: number;
   shoulderWeight?: number;
 };
@@ -172,6 +289,7 @@ export function warpGridVertex(
     torsoCenter = 0,
     lengthScale = 1,
     lengthAnchor = 0,
+    lengthAnchorSlope = 0,
     bodyWeight = 1,
     shoulderWeight = 1,
   }: WarpOptions = {},
@@ -187,9 +305,8 @@ export function warpGridVertex(
     + torsoCenter;
   const shoulderOffset = slope * aspect * Math.abs(originalX - torsoCenter) * 2 * Math.max(0, 1 - v / 0.25);
 
-  // A vertex on the waistband has zero distance from the anchor, so
-  // the length slider only has an effect on vertices away from that row.
-  const anchorY = (0.5 - lengthAnchor) * aspect;
+  // Length changes leave the anchor line fixed. It can follow tilted shoulders.
+  const anchorY = (0.5 - lengthAnchor) * aspect - originalX * lengthAnchorSlope;
   const lengthOffset = (originalY - anchorY) * (lengthScale - 1);
   const x = (1 - bodyWeight) * originalX + bodyWeight * warpedX;
   const y = originalY + lengthOffset - shoulderOffset * shoulderWeight;

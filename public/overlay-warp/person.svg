@@ -2,7 +2,7 @@
   <rect width="600" height="800" fill="#eee8e1"/>
   <ellipse cx="300" cy="755" rx="135" ry="20" fill="#d9cfc5"/>
   <path d="M249 442h102l32 299h-65l-18-204-19 204h-64z" fill="#4e5864"/>
-  <path d="M228 192l144 8 44 260H186z" fill="#eeeae5" stroke="#c3b8ad" stroke-width="3"/>
+  <path d="M228 192 L372 200 L392 249 L355 345 L360 424 L351 443 H249 L240 424 L245 345 L209 249 Z" fill="#d0b39b"/>
   <path d="M228 203L184 372l-11 134M372 211l44 162 12 133" fill="none" stroke="#b68c75" stroke-width="40" stroke-linecap="round"/>
   <path d="M279 147v48q21 22 42 0v-48" fill="#b68c75"/>
   <ellipse cx="300" cy="111" rx="48" ry="61" fill="#c69b80"/>

@@ -6,7 +6,7 @@
 //React updates the state and re-renders
 //useRef used to store info that doesn't change
 //useEffect used to run code after the component renders
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import * as THREE from "three";
 import Link from "next/link";
 import {
@@ -15,9 +15,12 @@ import {
   DEMO_POSE,
   getDemoAlignment,
   getPantsAlignment,
+  getShirtHemFit,
+  getShoulderAlignment,
   makeWarpWeights,
   MAX_GARMENT_LENGTH,
   MIN_GARMENT_LENGTH,
+  parsePersonShoulderJson,
   warpGridVertex,
 } from "../../src/lib/overlayWarp";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
@@ -35,6 +38,55 @@ const buttonStyle: CSSProperties = {
 };
 
 type Placement = ReturnType<typeof getDemoAlignment>;
+type LoadedImage = { image: HTMLImageElement; name: string };
+type LoadedPerson = LoadedImage & { isDemo?: boolean };
+type LoadedGarment = LoadedImage & { request: number };
+type LengthWarp = {
+  scale: number;
+  anchor?: { y: number; shoulderLineSlope?: number };
+};
+const imageTypes = "image/png,image/jpeg,image/webp";
+
+function FilePicker({ label, accept, loadedName, disabled, onSelect }: {
+  label: string;
+  accept: string;
+  loadedName?: string;
+  disabled?: boolean;
+  onSelect: (file: File) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const statusId = useId();
+
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, margin: "8px 0" }}>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        disabled={disabled}
+        hidden
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          // Clear the picker so choosing the same file again triggers a change.
+          event.currentTarget.value = "";
+          if (file) onSelect(file);
+        }}
+      />
+      <button
+        type="button"
+        className="rounded border border-stone-400 bg-white px-2 py-1 disabled:opacity-50"
+        disabled={disabled}
+        aria-describedby={statusId}
+        onClick={() => inputRef.current?.click()}
+      >
+        {label}
+      </button>
+      <span id={statusId} aria-live="polite" style={{ overflowWrap: "anywhere" }}>
+        {loadedName ?? "No file loaded"}
+      </span>
+    </div>
+  );
+}
 
 export default function OverlayWarp() {
   //references to HTML elements and Three.js objects
@@ -45,13 +97,20 @@ export default function OverlayWarp() {
   const renderRef = useRef<() => void>(() => {}); //stores function used to redraw the scene
   const objectUrlsRef = useRef(new Set<string>());
   const imageRequestsRef = useRef({ person: 0, garment: 0 });
+  const shoulderJsonRequestRef = useRef(0);
   const maskRequestRef = useRef(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   //stores the uploaded person and garment imgs
-  const [person, setPerson] = useState<HTMLImageElement | null>(null);
-  const [garment, setGarment] = useState<HTMLImageElement | null>(null);
+  const [personAsset, setPerson] = useState<LoadedPerson | null>(null);
+  const [garmentAsset, setGarment] = useState<LoadedGarment | null>(null);
+  const [shoulderJson, setShoulderJson] = useState<{
+    data: ReturnType<typeof parsePersonShoulderJson>;
+    name: string;
+  } | null>(null);
+  const [useIllustratedPose, setUseIllustratedPose] = useState(false);
+  const [shoulderJsonError, setShoulderJsonError] = useState<string | null>(null);
   //controls whether the garment editing window is open
   //garment segmentation
   const [showPartPainter, setShowPartPainter] = useState(false);
@@ -69,34 +128,69 @@ export default function OverlayWarp() {
   //warp parameters
   const [waist, setWaist] = useState(0);   //how much the shirt narrows at the waist
   const [waistPosition, setWaistPosition] = useState(DEFAULT_WAIST_POSITION);
-  const [lengthScale, setLengthScale] = useState(1);
-  const [pantsLengthAnchor, setPantsLengthAnchor] = useState<number | null>(null);
+  const [lengthWarp, setLengthWarp] = useState<LengthWarp>({ scale: 1 });
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
+  const person = personAsset?.image ?? null;
+  const garment = garmentAsset?.image ?? null;
   //calculate the dimensions of the displayed person img
   //width is capped at 600 pixels to prevent and oversized canvas
   const W = person ? Math.min(600, person.naturalWidth) : 600;
   //height is calculated to maintain the original aspect ratio of the person img
   const H = person ? Math.round((W * person.naturalHeight) / person.naturalWidth) : 400;
 
+  // Draw the same shoulder points the fitting button uses.
+  const uploadedShoulders = shoulderJson?.data.shoulders;
+  const shoulderMarkers = uploadedShoulders && !useIllustratedPose
+    ? { leftShoulder: uploadedShoulders.left, rightShoulder: uploadedShoulders.right }
+    : DEMO_POSE;
+
   const garmentBounds = measurements?.bounds ?? [];
   const torsoRows = measurements?.rows ?? [];
   const garmentAnchors = measurements?.anchors;
   const garmentProfiles = measurements?.profiles;
+  const shirtShoulders = garmentAnchors?.shoulders;
+  const shirtHemRow = torsoRows.at(-1);
+  const demoHipY = (DEMO_LEG_POINTS.leftHip.y + DEMO_LEG_POINTS.rightHip.y) / 2;
+  const shirtFit = personAsset?.isDemo && garment && shirtShoulders && shirtHemRow && !isAnalyzingMask
+    ? getShirtHemFit(
+      { width: W, height: H, shoulders: { left: DEMO_POSE.leftShoulder, right: DEMO_POSE.rightShoulder } },
+      {
+        width: garment.naturalWidth,
+        height: garment.naturalHeight,
+        shoulders: shirtShoulders,
+        hem: { x: shirtHemRow.centerX, y: shirtHemRow.y },
+      },
+      demoHipY,
+    )
+    : null;
   // The pants button can use cutout measurements immediately. The debug
   // outline appears after the editor has saved a mask and closed.
   const showMeasurements = hasSavedMask && !showPartPainter && !isAnalyzingMask;
 
-  const clearGarmentAnalysis = () => {
+  const clearShirtLengthFit = () => {
+    // The shirt fit's anchor depends on the current photo and saved mask.
+    setLengthWarp((previous) => previous.anchor?.shoulderLineSlope !== undefined ? { scale: 1 } : previous);
+  };
+
+  const clearShoulderJson = () => {
+    shoulderJsonRequestRef.current += 1;
+    setShoulderJson(null);
+    setUseIllustratedPose(false);
+    setShoulderJsonError(null);
+    clearShirtLengthFit();
+  };
+
+  const replaceGarment = (asset: LoadedGarment) => {
     maskRequestRef.current += 1;
     setHasSavedMask(false);
     setMeasurements(null);
-    setLengthScale(1);
-    setPantsLengthAnchor(null);
+    setLengthWarp({ scale: 1 });
     setMaskAnalysisError(null);
     setIsAnalyzingMask(false);
-    setShowPartPainter(false);
+    setGarment(asset);
+    setShowPartPainter(true);
   };
 
   useEffect(() => {
@@ -105,14 +199,14 @@ export default function OverlayWarp() {
     return () => {
       requests.person += 1;
       requests.garment += 1;
+      shoulderJsonRequestRef.current += 1;
       maskRequestRef.current += 1;
       urls.forEach((url) => URL.revokeObjectURL(url));
       urls.clear();
     };
   }, []);
 
-  const load = (file: File | undefined, kind: "person" | "garment") => {
-    if (!file) return;
+  const load = (file: File, kind: "person" | "garment") => {
     setUploadError(null);
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       setUploadError("Choose a PNG, JPEG, or WebP image.");
@@ -138,14 +232,49 @@ export default function OverlayWarp() {
         URL.revokeObjectURL(previous.src);
         objectUrlsRef.current.delete(previous.src);
       }
-      if (kind === "garment") clearGarmentAnalysis();
-      (kind === "person" ? setPerson : setGarment)(img);
+      if (kind === "person") {
+        clearShoulderJson();
+        setPerson({ image: img, name: file.name });
+      } else {
+        replaceGarment({ image: img, name: file.name, request });
+      }
     };
     img.onerror = () => {
       release();
       if (request === imageRequestsRef.current[kind]) setUploadError("That image could not be decoded. Try another file.");
     };
     img.src = url;
+  };
+
+  const loadShoulderJson = async (file: File) => {
+    if (!person) return;
+    const request = ++shoulderJsonRequestRef.current;
+    setShoulderJsonError(null);
+
+    try {
+      const contents = await file.text();
+      if (request !== shoulderJsonRequestRef.current) return;
+      const data = parsePersonShoulderJson(JSON.parse(contents));
+
+      // Proportional resizing preserves the points. A different crop can move
+      // them, so check the aspect ratio with room for rounding to whole pixels.
+      const widthScale = person.naturalWidth / data.width;
+      const expectedHeight = data.height * widthScale;
+      if (Math.abs(person.naturalHeight - expectedHeight) > Math.max(1, widthScale)) {
+        throw new Error("The JSON and photo have different proportions. Load the matching photo or crop.");
+      }
+
+      clearShirtLengthFit();
+      setShoulderJson({ data, name: file.name });
+      setUseIllustratedPose(false);
+    } catch (error) {
+      if (request !== shoulderJsonRequestRef.current) return;
+      if (error instanceof SyntaxError) {
+        setShoulderJsonError("That file could not be read as JSON. Choose the original .json file.");
+      } else {
+        setShoulderJsonError(error instanceof Error ? error.message : "Could not open the shoulder JSON file.");
+      }
+    }
   };
 
   const loadDemo = async () => {
@@ -166,9 +295,9 @@ export default function OverlayWarp() {
       if (personRequest !== imageRequestsRef.current.person || garmentRequest !== imageRequestsRef.current.garment) return;
       objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       objectUrlsRef.current.clear();
-      clearGarmentAnalysis();
-      setPerson(demoPerson);
-      setGarment(demoGarment);
+      clearShoulderJson();
+      setPerson({ image: demoPerson, name: "Illustrated demo person", isDemo: true });
+      replaceGarment({ image: demoGarment, name: "Illustrated demo garment", request: garmentRequest });
     } catch (error) {
       if (personRequest === imageRequestsRef.current.person && garmentRequest === imageRequestsRef.current.garment) {
         setUploadError(error instanceof Error ? error.message : "Could not load the demo.");
@@ -180,6 +309,7 @@ export default function OverlayWarp() {
 
   const handleGarmentMaskSaved = async (maskDataUrl: string) => {
     const request = ++maskRequestRef.current;
+    clearShirtLengthFit();
     setHasSavedMask(true);
     setMeasurements(null);
     setMaskAnalysisError(null);
@@ -209,15 +339,34 @@ export default function OverlayWarp() {
   const resetWarp = () => {
     setWaist(0);
     setWaistPosition(DEFAULT_WAIST_POSITION);
-    setLengthScale(1);
-    setPantsLengthAnchor(null);
+    setLengthWarp({ scale: 1 });
     setHem(0);
     setSlope(0);
   };
 
   const autoAlign = () => {
     if (!person || !garment || isAnalyzingMask) return;
-    applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, garmentAnchors?.shoulders));
+    // The photo supplies the target points. The saved garment mask supplies
+    // the matching points on the shirt when they are available.
+    const placement = uploadedShoulders
+      ? getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, uploadedShoulders, garmentAnchors?.shoulders)
+      : getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, garmentAnchors?.shoulders);
+    if (uploadedShoulders && useIllustratedPose) {
+      clearShirtLengthFit();
+      setUseIllustratedPose(false);
+    }
+    applyPlacement(placement);
+  };
+
+  const fitShirt = () => {
+    if (!shirtFit) return;
+    setUseIllustratedPose(true);
+    resetWarp();
+    applyPlacement(shirtFit);
+    setLengthWarp({
+      scale: shirtFit.lengthScale,
+      anchor: { y: shirtFit.lengthAnchor, shoulderLineSlope: shirtFit.lengthAnchorSlope },
+    });
   };
 
   const fitPants = () => {
@@ -239,8 +388,7 @@ export default function OverlayWarp() {
     const fit = getPantsAlignment(W, H, garment.naturalWidth, garment.naturalHeight, fitRows);
     resetWarp();
     applyPlacement(fit);
-    setLengthScale(fit.lengthScale);
-    setPantsLengthAnchor(fit.lengthAnchor);
+    setLengthWarp({ scale: fit.lengthScale, anchor: { y: fit.lengthAnchor } });
   };
 
   //build the 3D scene whenever a new photo or garment is loaded
@@ -341,8 +489,7 @@ export default function OverlayWarp() {
     const torsoCenter = rows?.length
       ? rows.reduce((sum, row) => sum + row.centerX, 0) / rows.length / garment.naturalWidth - 0.5
       : 0;
-    // Keep the fitted waistband in place while the editor measures a new mask.
-    const lengthAnchor = pantsLengthAnchor ?? ((rows?.[0]?.y ?? 0) / garment.naturalHeight);
+    const lengthAnchor = lengthWarp.anchor?.y ?? ((rows?.[0]?.y ?? 0) / garment.naturalHeight);
     const parts = measurements ? extractGarmentVertexParts(measurements.mask, geometry.attributes.uv.array) : null;
 
     // One more point than squares. Use the team's actual grid width so
@@ -357,8 +504,9 @@ export default function OverlayWarp() {
       const warped = warpGridVertex(ox, oy, aspect, waist, hem, slope, {
         waistPosition,
         torsoCenter,
-        lengthScale,
+        lengthScale: lengthWarp.scale,
         lengthAnchor,
+        lengthAnchorSlope: lengthWarp.anchor?.shoulderLineSlope,
         bodyWeight: bodyWeights?.[i],
         shoulderWeight: shoulderWeights?.[i],
       });
@@ -369,7 +517,7 @@ export default function OverlayWarp() {
     //show grid lines if the checkbox is checked, otherwise hide them
     (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
     renderRef.current();
-  }, [waist, waistPosition, lengthScale, pantsLengthAnchor, hem, slope, showGrid, person, garment, measurements]);
+  }, [waist, waistPosition, lengthWarp, hem, slope, showGrid, person, garment, measurements]);
 
   //helper function to create a slider input with a label
   // An image with large transparent margins can need a fit outside the
@@ -386,22 +534,19 @@ export default function OverlayWarp() {
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <Link href="/studio">← Back to Studio</Link>
       <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Overlay warp lab</h1>
-      <p style={{ margin: "12px 0" }}>Fit tops or full-length pants using the demo body points. Saved garment regions guide alignment and warp controls.</p>
+      <p style={{ margin: "12px 0" }}>Fit a top with shoulder JSON or use the demo body points. Saved garment regions guide alignment and warp controls.</p>
       <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
-      <p><label>Person photo: <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { load(e.target.files?.[0], "person"); e.target.value = ""; }} /></label>
-      </p>
-      <p>
-        <label>Garment:
-        <input
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          onChange={(e) => {
-            load(e.target.files?.[0], "garment");
-            e.target.value = "";
-          }}
-        /></label>
-      </p>
+      <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
+      <FilePicker
+        label="Choose shoulder JSON for this photo"
+        accept=".json,application/json"
+        loadedName={shoulderJson?.name}
+        disabled={!person}
+        onSelect={loadShoulderJson}
+      />
+      {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
+      <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => load(file, "garment")} />
 
       {/* OPEN GARMENT EDITOR */}
       {garment && (
@@ -415,6 +560,7 @@ export default function OverlayWarp() {
         <p role="status" aria-live="polite">
           Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
           {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
+          {useIllustratedPose ? " Using the illustrated shoulder and hip points." : uploadedShoulders && " Detected shoulder points loaded."}
           {isLoadingDemo && " Loading demo images…"}
         </p>
       {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
@@ -434,7 +580,7 @@ export default function OverlayWarp() {
         </div>}
         <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
         {/* The dots stay on the photo as the garment moves around them. */}
-        {person && Object.entries({ ...DEMO_POSE, ...DEMO_LEG_POINTS }).map(([name, point]) => (
+        {person && Object.entries({ ...shoulderMarkers, ...DEMO_LEG_POINTS }).map(([name, point]) => (
           <div
             key={name}
             style={{
@@ -463,19 +609,35 @@ export default function OverlayWarp() {
         onClick={autoAlign}
         disabled={!person || !garment || isAnalyzingMask}
       >
-        Align to demo shoulders
+        {uploadedShoulders ? "Align to detected shoulders" : "Align to demo shoulders"}
       </button>
       {" "}
+      {personAsset?.isDemo && (
+        <>
+          <button type="button" style={buttonStyle} onClick={fitShirt} disabled={!shirtFit}>
+            Fit shirt to illustrated pose
+          </button>
+          {" "}
+        </>
+      )}
       <button style={buttonStyle} onClick={fitPants} disabled={!person || !garment || isAnalyzingMask}>
         Fit Pants (test hips and ankles)
       </button>
+      {personAsset?.isDemo && garment && !shirtFit && !isAnalyzingMask && (
+        <p>Save a garment mask that shows both shirt shoulders and the hem to enable the demo shirt fit.</p>
+      )}
+      {shirtFit?.lengthLimited && <p>The shirt hem fit uses the closest length inside the slider’s range.</p>}
       {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
       {slider("y", y, setY, 0, 1, 0.01, fittedPlacement?.y)}
       {slider("size", scale, setScale, 0.1, 1.5, 0.01, fittedPlacement?.scale)}
       {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5, fittedPlacement?.rotation)}
 
       <h4>Warp</h4>
-      {slider("length (1.00 = original)", lengthScale, setLengthScale, MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01)}
+      {slider(
+        "length (1.00 = original)", lengthWarp.scale,
+        (scale) => setLengthWarp((previous) => ({ ...previous, scale })),
+        MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01,
+      )}
       {slider("waist narrowing", waist, setWaist, 0, 0.5, 0.01)}
       {slider("waist position", waistPosition, setWaistPosition, 0.25, 0.8, 0.01)}
       {slider("hem width", hem, setHem, -0.3, 0.5, 0.01)}
@@ -854,9 +1016,10 @@ export default function OverlayWarp() {
     {/* Open the existing garment segmentation editor */}
 
     {/* EXISTING AUTOMATIC GARMENT SEGMENTATION EDITOR */}
-    {showPartPainter && garment && (
+    {showPartPainter && garmentAsset && (
       <GarmentPartPainter
-        imageSrc={garment.src}
+        key={garmentAsset.request}
+        imageSrc={garmentAsset.image.src}
         onSave={handleGarmentMaskSaved}
         onContinue={() => setShowPartPainter(false)}
         onClose={() => setShowPartPainter(false)}
