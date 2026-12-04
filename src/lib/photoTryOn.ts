@@ -125,6 +125,7 @@ const MIN_VISIBILITY = 0.3;
 // Garment-side pose only counts when the garment photo shows this much skin and face (a flat-lay can fool
 // the pose model)
 const MIN_GARMENT_SKIN_FRACTION = 0.01;
+const MIN_GARMENT_PART_FRACTION = 0.002;
 
 // --- small maths ---
 
@@ -410,6 +411,19 @@ function bodyFromPose(pose: Landmark[] | null, w: number, h: number): Body | nul
   };
 }
 
+function bodyFromUsablePose(pose: Landmark[] | null, width: number, height: number): Body | null {
+  if (!pose) return null;
+  const missingLandmark = { x: 0, y: 0, visibility: 0 };
+  const usablePose = Array.from(pose, (point) => (
+    point && Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.visibility ?? 1)
+      ? point
+      : missingLandmark
+  ));
+  const body = bodyFromPose(usablePose, width, height);
+  if (!body || !Number.isFinite(body.shoulderWidth) || body.shoulderWidth < 1) return null;
+  return body;
+}
+
 // Where a garment's shoulders start on a body: the tops of the shoulders, out toward their tips (the joints
 // sit inside the body, below the top of the shoulder)
 function bodyShoulderPoints(body: Body): { left: Vec; right: Vec } {
@@ -607,6 +621,53 @@ function segmentDistance(p: Vec, a: Vec, b: Vec) {
   const ab = sub(b, a);
   const t = Math.min(1, Math.max(0, dot(sub(p, a), ab) / Math.max(1e-9, dot(ab, ab))));
   return len(sub(p, add(a, scaleVec(ab, t))));
+}
+
+/** Original photo pixels to draw over a garment where bare forearms and hands are visible. */
+export function getVisibleArmLayer(person: Pick<PhotoParse, "image" | "human" | "pose">): RGBAImage | null {
+  const { image, human, pose } = person;
+  const { width, height, data } = image;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      human.length !== width * height || data.length !== human.length * 4) return null;
+
+  const body = bodyFromUsablePose(pose, width, height);
+  if (!body) return null;
+
+  const forearms = Object.values(body.arms).flatMap((arm) => {
+    const { shoulder, elbow, wrist } = arm;
+    if (!elbow || !wrist) return [];
+    const direction = sub(wrist, elbow);
+    const length = len(direction);
+    if (!Number.isFinite(length) || length < 4) return [];
+    const radius = forearmHalfWidth(arm, human, width, height, body.shoulderWidth)
+      ?? Math.max(1, body.shoulderWidth * 0.08);
+    return [{ shoulder, elbow, wrist, direction, radius }];
+  });
+  if (!forearms.length && !body.hands.length) return null;
+
+  const handRadius = body.shoulderWidth * 0.12;
+  const layer = new Uint8ClampedArray(data.length);
+  let hasVisibleSkin = false;
+  for (let pixel = 0; pixel < human.length; pixel += 1) {
+    const offset = pixel * 4;
+    if (human[pixel] !== HUMAN_BODY_SKIN || data[offset + 3] === 0) continue;
+    const point = { x: pixel % width, y: Math.floor(pixel / width) };
+    const onArm = body.hands.some((hand) => len(sub(point, hand)) <= handRadius) ||
+      forearms.some(({ shoulder, elbow, wrist, direction, radius }) => {
+        // At the elbow, prefer the closer bone so the upper arm does not bleed into this layer.
+        if (dot(sub(point, elbow), direction) < 0) return false;
+        const distance = segmentDistance(point, elbow, wrist);
+        return distance <= radius && distance <= segmentDistance(point, shoulder, elbow);
+      });
+    if (!onArm) continue;
+
+    layer[offset] = data[offset];
+    layer[offset + 1] = data[offset + 1];
+    layer[offset + 2] = data[offset + 2];
+    layer[offset + 3] = data[offset + 3];
+    hasVisibleSkin = true;
+  }
+  return hasVisibleSkin ? { data: layer, width, height } : null;
 }
 
 // Where the body is under the clothes, roughly: the torso between shoulders and hips, and the limbs as
@@ -867,7 +928,13 @@ function waistLine(mask: Uint8Array, w: number, h: number, body: Body | null): (
 
 // Splits a photo's garments into parts. On a person (body given), garment pixels must not be skin, face or
 // hair; on a product photo, pixels the colour of a plain backdrop are dropped.
-function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, isPerson: boolean): Part[] {
+function extractParts(
+  parse: PhotoParse,
+  img: LinearImage,
+  body: Body | null,
+  isPerson: boolean,
+  { shirtOnly = false } = {},
+): Part[] {
   const { width: w, height: h } = parse.image;
   const n = w * h;
   const backdrop = isPerson
@@ -876,6 +943,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   const keep = (p: number) => {
     const hc = parse.human[p];
     if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN || hc === HUMAN_HAIR) return false;
+    if (shirtOnly && hc === HUMAN_BACKGROUND) return false;
     return !backdrop?.[p];
   };
   const fam = familyMap(parse, keep);
@@ -933,6 +1001,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   for (let p = 0; p < n; p += 1) {
     if (fam[p] < 0) continue;
     const family = FAMILIES[fam[p]];
+    if (shirtOnly && family !== "upper" && family !== "sleeve") continue;
     const x = p % w;
     const y = (p - x) / w;
     switch (family) {
@@ -962,7 +1031,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   }
 
   // Specks aren't parts
-  const minCount = n * 0.002;
+  const minCount = n * MIN_GARMENT_PART_FRACTION;
   const parts: Part[] = [];
   for (const [kind, entry] of masks) if (entry.count >= minCount) parts.push({ kind, ...entry });
   return parts;
@@ -1339,12 +1408,12 @@ function paintSkin(
   human: Uint8Array,
   zones: { skinRoundness: Float32Array },
   toSkin: Uint8Array,
-) {
+): boolean {
   const { width: w, height: h } = img;
   const n = w * h;
   let any = false;
   for (let p = 0; p < n; p += 1) if (toSkin[p]) any = true;
-  if (!any) return;
+  if (!any) return false;
 
   const shadeAt = (p: number) => 1 - SKIN_EDGE_SHADE + SKIN_EDGE_SHADE * zones.skinRoundness[p];
   const brightness = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -1410,6 +1479,7 @@ function paintSkin(
     const fallback = [0.6, 0.4, 0.3];
     for (let c = 0; c < 3; c += 1) out[p * 3 + c] = (count ? spread[p * 3 + c] : fallback[c]) * shade;
   }
+  return count > 0;
 }
 
 // A repeatable pseudo-random value in [-1, 1] for pixel (x, y)
@@ -1501,6 +1571,64 @@ function mirrorFill(
     }
   }
   return out;
+}
+
+/** Rebuild the photo behind its recognized shirt so a new garment can be drawn over it. */
+export function cleanOriginalShirt(person: PhotoParse): RGBAImage | null {
+  const { image, human, fashion, pose } = person;
+  const { width, height, data } = image;
+  const pixelCount = width * height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      human.length !== pixelCount || fashion.length !== pixelCount || data.length !== pixelCount * 4) return null;
+
+  const body = bodyFromUsablePose(pose, width, height);
+  if (!body) return null;
+  repairShoulders(body, human, width, height);
+
+  const photo = toLinearImage(image);
+  const parts = extractParts(person, photo, body, true, { shirtOnly: true });
+  if (!parts.some((part) => part.kind === "torso")) return null;
+
+  const zones = bodyZones(body, width, height, human);
+  const toSkin = new Uint8Array(pixelCount);
+  const toBackground = new Uint8Array(pixelCount);
+  let shirtOverTorso = 0;
+  for (const part of parts) {
+    for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+      if (!part.mask[pixel] || data[pixel * 4 + 3] === 0) continue;
+      if (part.kind === "torso" && zones.inTorso[pixel]) shirtOverTorso += 1;
+      if (zones.inTorso[pixel] || zones.armSkin[pixel] || zones.legSkin[pixel]) toSkin[pixel] = 1;
+      else toBackground[pixel] = 1;
+    }
+  }
+  // Require a usable patch of recognized shirt over the posed torso.
+  if (shirtOverTorso < pixelCount * MIN_GARMENT_PART_FRACTION) return null;
+
+  const painted = photo.rgb.slice();
+  // The legacy try-on has a default skin color. Here the rebuilt photo needs a visible skin reference.
+  if (!paintSkin(painted, photo, human, zones, toSkin)) return null;
+
+  let background: Float32Array | null = null;
+  if (toBackground.includes(1)) {
+    const known = new Float32Array(pixelCount);
+    for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+      if (human[pixel] === HUMAN_BACKGROUND && data[pixel * 4 + 3] > 0 &&
+          !isGarmentClass(fashion[pixel]) && !DETAIL_CLASSES.has(fashion[pixel])) known[pixel] = 1;
+    }
+    if (!known.includes(1)) return null;
+    const nearbyColors = pushPullFill(photo.rgb, known, width, height);
+    background = mirrorFill(photo.rgb, known, toBackground, width, height, nearbyColors);
+  }
+
+  const cleaned = data.slice();
+  for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+    const colors = toSkin[pixel] ? painted : toBackground[pixel] ? background : null;
+    if (!colors) continue;
+    for (let channel = 0; channel < 3; channel += 1) {
+      cleaned[pixel * 4 + channel] = linearToByte(colors[pixel * 3 + channel]);
+    }
+  }
+  return { data: cleaned, width, height };
 }
 
 // The top edge of a garment part once placed on the person (xf: garment photo -> person photo), per column

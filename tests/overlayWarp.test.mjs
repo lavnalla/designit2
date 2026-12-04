@@ -12,6 +12,15 @@ import {
   parsePersonShoulderJson,
   warpGridVertex,
 } from "../src/lib/overlayWarp.ts";
+import {
+  cleanOriginalShirt,
+  getVisibleArmLayer,
+  HUMAN_BACKGROUND,
+  HUMAN_BODY_SKIN,
+  HUMAN_CLOTHES,
+  HUMAN_FACE_SKIN,
+  HUMAN_HAIR,
+} from "../src/lib/photoTryOn.ts";
 
 function assertClose(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `Expected ${actual} to be close to ${expected}`);
@@ -36,6 +45,116 @@ test("neutral warp leaves vertices unchanged, including image corners", () => {
       }
     }
   }
+});
+
+test("arm layer keeps the original forearm and hand pixels over a crossed-arm photo", () => {
+  const width = 100;
+  const height = 100;
+  const image = { data: new Uint8ClampedArray(width * height * 4), width, height };
+  const human = new Uint8Array(width * height);
+  const pose = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
+  // Image-left elbow and hand extend across the chest.
+  pose[11] = { x: 0.72, y: 0.25, visibility: 0.99 };
+  pose[12] = { x: 0.28, y: 0.25, visibility: 0.99 };
+  pose[14] = { x: 0.22, y: 0.58, visibility: 0.99 };
+  pose[16] = { x: 0.65, y: 0.48, visibility: 0.99 };
+  pose[20] = { x: 0.69, y: 0.47, visibility: 0.99 };
+
+  const skin = [160, 110, 80, 255];
+  const hand = [155, 105, 75, 200];
+  const setPixel = (x, y, label, rgba) => {
+    const index = y * width + x;
+    human[index] = label;
+    image.data.set(rgba, index * 4);
+    return index * 4;
+  };
+  const forearmPixel = setPixel(44, 53, HUMAN_BODY_SKIN, skin);
+  const handPixel = setPixel(69, 47, HUMAN_BODY_SKIN, hand);
+  const upperArm = setPixel(26, 39, HUMAN_BODY_SKIN, skin);
+  const torso = setPixel(52, 70, HUMAN_BODY_SKIN, skin);
+  const oldShirt = setPixel(50, 51, HUMAN_CLOTHES, skin);
+  const cheek = setPixel(67, 46, HUMAN_FACE_SKIN, skin);
+
+  const layer = getVisibleArmLayer({ image, human, pose });
+  assert.ok(layer);
+  assert.equal(layer.width, width);
+  assert.equal(layer.height, height);
+  const readPixel = (offset) => [...layer.data.slice(offset, offset + 4)];
+  assert.deepEqual(readPixel(forearmPixel), skin);
+  assert.deepEqual(readPixel(handPixel), hand);
+  for (const offset of [upperArm, torso, oldShirt, cheek]) {
+    assert.deepEqual(readPixel(offset), [0, 0, 0, 0]);
+  }
+
+  assert.equal(getVisibleArmLayer({ image, human, pose: null }), null);
+  pose[16].visibility = 0.1;
+  pose[20].visibility = 0.1;
+  assert.equal(getVisibleArmLayer({ image, human, pose }), null);
+});
+
+test("shirt cleanup fills the old shirt and sleeves while preserving the rest of the photo", () => {
+  const width = 100;
+  const height = 120;
+  const image = { data: new Uint8ClampedArray(width * height * 4), width, height };
+  const human = new Uint8Array(width * height);
+  const fashion = new Uint8Array(width * height);
+  const pose = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
+
+  // Label a small photo so the expected shirt, body and background are known.
+  const paint = ([left, top, right, bottom], fashionClass, humanClass, color) => {
+    for (let y = top; y <= bottom; y += 1) {
+      for (let x = left; x <= right; x += 1) {
+        const pixel = y * width + x;
+        fashion[pixel] = fashionClass;
+        human[pixel] = humanClass;
+        image.data.set(color, pixel * 4);
+      }
+    }
+  };
+  const shirt = [224, 11, 46, 221];
+  const skin = [143, 105, 84, 239];
+  paint([0, 0, 99, 119], 0, HUMAN_BACKGROUND, [41, 87, 126, 255]);
+  paint([31, 30, 69, 76], 2, HUMAN_CLOTHES, shirt);
+  paint([12, 33, 32, 54], 32, HUMAN_CLOTHES, shirt);
+  paint([68, 33, 89, 54], 32, HUMAN_CLOTHES, shirt);
+  paint([9, 51, 22, 70], 0, HUMAN_BODY_SKIN, skin);
+  paint([78, 54, 91, 73], 0, HUMAN_BODY_SKIN, skin);
+  paint([38, 77, 63, 115], 7, HUMAN_CLOTHES, [13, 24, 44, 255]);
+  paint([35, 7, 65, 13], 2, HUMAN_HAIR, [38, 27, 19, 255]);
+  paint([39, 14, 60, 25], 2, HUMAN_FACE_SKIN, skin);
+  paint([35, 27, 59, 36], 2, HUMAN_BODY_SKIN, skin);
+  paint([71, 74, 83, 84], 26, HUMAN_CLOTHES, [88, 34, 90, 255]);
+  paint([65, 70, 73, 76], 11, HUMAN_CLOTHES, [31, 80, 52, 255]);
+
+  for (const [index, x, y] of [
+    [11, 34, 30], [12, 66, 31], [13, 21, 50], [14, 79, 49], [15, 15, 64], [16, 85, 65],
+    [23, 38, 78], [24, 62, 78], [25, 40, 100], [26, 60, 100], [27, 40, 117], [28, 62, 117],
+  ]) {
+    pose[index] = { x: x / width, y: y / height, visibility: 1 };
+  }
+
+  const person = { image, human, fashion, pose };
+  const result = cleanOriginalShirt(person);
+  assert.ok(result);
+  assert.equal(result.width, width);
+  assert.equal(result.height, height);
+  const cleanedPixel = (x, y) => {
+    const offset = (y * width + x) * 4;
+    return [...result.data.slice(offset, offset + 4)];
+  };
+  assert.notDeepEqual(cleanedPixel(50, 50), shirt);
+  assert.notDeepEqual(cleanedPixel(26, 43), shirt);
+  assert.notDeepEqual(cleanedPixel(74, 44), shirt);
+  assert.deepEqual(cleanedPixel(12, 33), [41, 87, 126, 221]);
+
+  for (let pixel = 0; pixel < human.length; pixel += 1) {
+    const offset = pixel * 4;
+    assert.equal(result.data[offset + 3], image.data[offset + 3]);
+    if (human[pixel] === HUMAN_CLOTHES && (fashion[pixel] === 2 || fashion[pixel] === 32)) continue;
+    assert.deepEqual(result.data.slice(offset, offset + 3), image.data.slice(offset, offset + 3));
+  }
+  assert.equal(cleanOriginalShirt({ ...person, pose: null }), null);
+  assert.equal(cleanOriginalShirt({ ...person, fashion: new Uint8Array(width * height).fill(7) }), null);
 });
 
 test("waist narrowing acts at the intended height and keeps the centre fixed", () => {

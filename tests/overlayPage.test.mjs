@@ -21,6 +21,7 @@ vm.runInNewContext(outputText, {
   require: (id) => {
     if (id === "three") return THREE;
     if (id.endsWith("/GarmentPartPainter")) return () => null;
+    if (id.endsWith("/PhotoTryOnLayer")) return () => null;
     if (id.endsWith("/overlayWarp")) return require("../src/lib/overlayWarp.ts");
     if (id.endsWith("/garmentBounds")) return require("../src/lib/garmentBounds.ts");
     return require(id);
@@ -39,4 +40,10 @@ test("placement and warp controls remain disabled until images are loaded", () =
   assert.match(html, /<fieldset[^>]*disabled=""/);
   assert.match(html, /Load both images to enable these controls/);
   assert.match(html, /Your preview will appear here/);
+});
+
+test("one disabled control covers shirt cleanup and arm layering until images are loaded", () => {
+  assert.equal([...html.matchAll(/<input type="checkbox" disabled="" aria-describedby="photo-layers-help"/g)].length, 1);
+  assert.match(html, /Clean up original shirt and show forearms and hands/);
+  assert.match(html, /Upload a real person photo and load a garment to enable shirt cleanup and arm layering/);
 });

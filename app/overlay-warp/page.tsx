@@ -24,6 +24,7 @@ import {
   warpGridVertex,
 } from "../../src/lib/overlayWarp";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
+import PhotoTryOnLayer from "../../src/components/PhotoTryOnLayer";
 import {
   extractGarmentVertexParts,
   GARMENT_PART_INFO,
@@ -132,8 +133,10 @@ export default function OverlayWarp() {
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
+  const [showPhotoLayers, setShowPhotoLayers] = useState(false);
   const person = personAsset?.image ?? null;
   const garment = garmentAsset?.image ?? null;
+  const canShowPhotoLayers = person !== null && garment !== null && !personAsset?.isDemo && !rendererError;
   //calculate the dimensions of the displayed person img
   //width is capped at 600 pixels to prevent and oversized canvas
   const W = person ? Math.min(600, person.naturalWidth) : 600;
@@ -187,6 +190,7 @@ export default function OverlayWarp() {
     setHasSavedMask(false);
     setMeasurements(null);
     setLengthWarp({ scale: 1 });
+    setShowPhotoLayers(false);
     setMaskAnalysisError(null);
     setIsAnalyzingMask(false);
     setGarment(asset);
@@ -563,6 +567,21 @@ export default function OverlayWarp() {
           {useIllustratedPose ? " Using the illustrated shoulder and hip points." : uploadedShoulders && " Detected shoulder points loaded."}
           {isLoadingDemo && " Loading demo images…"}
         </p>
+        <label style={{ display: "block", marginBottom: 8 }}>
+          <input
+            type="checkbox"
+            checked={canShowPhotoLayers && showPhotoLayers}
+            disabled={!canShowPhotoLayers}
+            aria-describedby={!canShowPhotoLayers && !rendererError ? "photo-layers-help" : undefined}
+            onChange={(event) => setShowPhotoLayers(event.target.checked)}
+          />
+          {" "}Clean up original shirt and show forearms and hands
+        </label>
+        {!canShowPhotoLayers && !rendererError && (
+          <p id="photo-layers-help" style={{ margin: "0 0 8px" }}>
+            Upload a real person photo and load a garment to enable shirt cleanup and arm layering.
+          </p>
+        )}
       {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
       <div style={{ position: "relative", width: "100%", maxWidth: W, aspectRatio: person ? `${W} / ${H}` : undefined, minHeight: person ? undefined : 140, background: "#eee8e1", borderRadius: 8, overflow: "hidden" }}>
         {person && <img src={person.src} alt="Person used as the fitting background" style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />}
@@ -578,7 +597,14 @@ export default function OverlayWarp() {
             {isLoadingDemo ? "Loading demo images…" : "Try demo images"}
           </button>
         </div>}
-        <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} />
+        {/* The cleaned photo sits behind the Three.js shirt. Real arms go above it. */}
+        {showPhotoLayers && canShowPhotoLayers && (
+          <PhotoTryOnLayer key={`cleanup-${person.src}`} photo={person} kind="shirtCleanup" />
+        )}
+        <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }} />
+        {showPhotoLayers && canShowPhotoLayers && (
+          <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms" />
+        )}
         {/* The dots stay on the photo as the garment moves around them. */}
         {person && Object.entries({ ...shoulderMarkers, ...DEMO_LEG_POINTS }).map(([name, point]) => (
           <div

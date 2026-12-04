@@ -85,16 +85,28 @@ export function toParseCanvas(img: CanvasImageSource & { width: number; height: 
   return canvas;
 }
 
-// Everything photoTryOn needs to know about a photo (already drawn on a canvas by toParseCanvas)
-export async function parsePhoto(canvas: HTMLCanvasElement): Promise<PhotoParse> {
+function readPhotoPixels(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("No 2D canvas context");
-  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const [fashion, { human, pose }] = await Promise.all([parseFashionClasses(canvas), parseHumanAndPose(imageData)]);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+// Arm layering only needs the person model and pose, along with the same photo pixels.
+export async function parsePersonPhoto(canvas: HTMLCanvasElement): Promise<Pick<PhotoParse, "image" | "human" | "pose">> {
+  const imageData = readPhotoPixels(canvas);
+  const { human, pose } = await parseHumanAndPose(imageData);
   return {
-    image: { data: imageData.data, width: canvas.width, height: canvas.height },
-    fashion,
+    image: { data: imageData.data, width: imageData.width, height: imageData.height },
     human,
     pose,
   };
+}
+
+// Add clothing labels to the person analysis. The arm layer can reuse that same person analysis.
+export async function parsePhoto(
+  canvas: HTMLCanvasElement,
+  person = parsePersonPhoto(canvas),
+): Promise<PhotoParse> {
+  const [fashion, parsedPerson] = await Promise.all([parseFashionClasses(canvas), person]);
+  return { ...parsedPerson, fashion };
 }
