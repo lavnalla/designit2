@@ -20,12 +20,22 @@ import {
   makeWarpWeights,
   MAX_GARMENT_LENGTH,
   MIN_GARMENT_LENGTH,
-  parsePersonShoulderJson,
+  parsePersonLandmarkJson,
   warpGridVertex,
 } from "../../src/lib/overlayWarp";
+import {
+  getLandmarkShirtFit,
+  getSleeveRegionWeight,
+  getSleeveSpreadX,
+  keepWarpTrianglesOpen,
+  makeSleeveWeights,
+  warpLandmarkSleevePoint,
+} from "../../src/lib/shirtLandmarkFit";
+import { getLandmarkWaistWeight } from "../../src/lib/shirtLandmarkTorso";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
 import PhotoTryOnLayer from "../../src/components/PhotoTryOnLayer";
 import {
+  cutOutNeckOpening,
   extractGarmentVertexParts,
   GARMENT_PART_INFO,
   measureGarmentCutout,
@@ -37,6 +47,8 @@ const buttonStyle: CSSProperties = {
   background: "#292524", color: "#fff", border: "1px solid #292524",
   borderRadius: 6, padding: "10px 14px", cursor: "pointer", margin: "6px 0",
 };
+const DEFAULT_SLEEVE_STRENGTH = 0.65;
+const DEFAULT_SLEEVE_SPREAD = 0.75;
 
 type Placement = ReturnType<typeof getDemoAlignment>;
 type LoadedImage = { image: HTMLImageElement; name: string };
@@ -107,7 +119,7 @@ export default function OverlayWarp() {
   const [personAsset, setPerson] = useState<LoadedPerson | null>(null);
   const [garmentAsset, setGarment] = useState<LoadedGarment | null>(null);
   const [shoulderJson, setShoulderJson] = useState<{
-    data: ReturnType<typeof parsePersonShoulderJson>;
+    data: ReturnType<typeof parsePersonLandmarkJson>;
     name: string;
   } | null>(null);
   const [useIllustratedPose, setUseIllustratedPose] = useState(false);
@@ -127,13 +139,18 @@ export default function OverlayWarp() {
   const [rotation, setRotation] = useState(0); //garment rotation in deg
   const [fittedPlacement, setFittedPlacement] = useState<Placement | null>(null);
   //warp parameters
-  const [waist, setWaist] = useState(0);   //how much the shirt narrows at the waist
-  const [waistPosition, setWaistPosition] = useState(DEFAULT_WAIST_POSITION);
+  const [waistOverride, setWaist] = useState<number | null>(null);
+  const [waistPositionOverride, setWaistPosition] = useState<number | null>(null);
   const [lengthWarp, setLengthWarp] = useState<LengthWarp>({ scale: 1 });
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
+  const [sleeveStrength, setSleeveStrength] = useState(DEFAULT_SLEEVE_STRENGTH);
+  const [sleeveSpread, setSleeveSpread] = useState(DEFAULT_SLEEVE_SPREAD);
+  const [landmarkFit, setLandmarkFit] = useState<ReturnType<typeof getLandmarkShirtFit> | null>(null);
+  const waist = waistOverride ?? landmarkFit?.waistNarrowing ?? 0;
+  const waistPosition = waistPositionOverride ?? landmarkFit?.waistPosition ?? DEFAULT_WAIST_POSITION;
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
-  const [showPhotoLayers, setShowPhotoLayers] = useState(false);
+  const [photoLayersOverride, setPhotoLayersOverride] = useState<boolean | null>(null);
   const person = personAsset?.image ?? null;
   const garment = garmentAsset?.image ?? null;
   const canShowPhotoLayers = person !== null && garment !== null && !personAsset?.isDemo && !rendererError;
@@ -143,17 +160,19 @@ export default function OverlayWarp() {
   //height is calculated to maintain the original aspect ratio of the person img
   const H = person ? Math.round((W * person.naturalHeight) / person.naturalWidth) : 400;
 
-  // Draw the same shoulder points the fitting button uses.
-  const uploadedShoulders = shoulderJson?.data.shoulders;
-  const shoulderMarkers = uploadedShoulders && !useIllustratedPose
-    ? { leftShoulder: uploadedShoulders.left, rightShoulder: uploadedShoulders.right }
-    : DEMO_POSE;
-
+  const landmarks = shoulderJson?.data;
+  const hasExtraLandmarks = landmarks && (
+    landmarks.shoulderEdges.left || landmarks.shoulderEdges.right || landmarks.hipCenter ||
+    landmarks.hips.left || landmarks.hips.right || landmarks.waist.left || landmarks.waist.right ||
+    landmarks.elbows.left || landmarks.elbows.right || landmarks.wrists.left || landmarks.wrists.right
+  );
   const garmentBounds = measurements?.bounds ?? [];
   const torsoRows = measurements?.rows ?? [];
   const garmentAnchors = measurements?.anchors;
   const garmentProfiles = measurements?.profiles;
   const shirtShoulders = garmentAnchors?.shoulders;
+  // A full detected fit turns cleanup on. Keep any explicit choice for this photo and shirt.
+  const showPhotoLayers = photoLayersOverride ?? Boolean(landmarkFit && hasExtraLandmarks && shirtShoulders);
   const shirtHemRow = torsoRows.at(-1);
   const demoHipY = (DEMO_LEG_POINTS.leftHip.y + DEMO_LEG_POINTS.rightHip.y) / 2;
   const shirtFit = personAsset?.isDemo && garment && shirtShoulders && shirtHemRow && !isAnalyzingMask
@@ -173,8 +192,9 @@ export default function OverlayWarp() {
   const showMeasurements = hasSavedMask && !showPartPainter && !isAnalyzingMask;
 
   const clearShirtLengthFit = () => {
-    // The shirt fit's anchor depends on the current photo and saved mask.
+    // The fitted warp depends on the current photo and saved mask.
     setLengthWarp((previous) => previous.anchor?.shoulderLineSlope !== undefined ? { scale: 1 } : previous);
+    setLandmarkFit(null);
   };
 
   const clearShoulderJson = () => {
@@ -182,6 +202,7 @@ export default function OverlayWarp() {
     setShoulderJson(null);
     setUseIllustratedPose(false);
     setShoulderJsonError(null);
+    setPhotoLayersOverride(null);
     clearShirtLengthFit();
   };
 
@@ -189,8 +210,9 @@ export default function OverlayWarp() {
     maskRequestRef.current += 1;
     setHasSavedMask(false);
     setMeasurements(null);
+    clearShirtLengthFit();
     setLengthWarp({ scale: 1 });
-    setShowPhotoLayers(false);
+    setPhotoLayersOverride(null);
     setMaskAnalysisError(null);
     setIsAnalyzingMask(false);
     setGarment(asset);
@@ -258,7 +280,7 @@ export default function OverlayWarp() {
     try {
       const contents = await file.text();
       if (request !== shoulderJsonRequestRef.current) return;
-      const data = parsePersonShoulderJson(JSON.parse(contents));
+      const data = parsePersonLandmarkJson(JSON.parse(contents));
 
       // Proportional resizing preserves the points. A different crop can move
       // them, so check the aspect ratio with room for rounding to whole pixels.
@@ -276,7 +298,7 @@ export default function OverlayWarp() {
       if (error instanceof SyntaxError) {
         setShoulderJsonError("That file could not be read as JSON. Choose the original .json file.");
       } else {
-        setShoulderJsonError(error instanceof Error ? error.message : "Could not open the shoulder JSON file.");
+        setShoulderJsonError(error instanceof Error ? error.message : "Could not open the landmark JSON file.");
       }
     }
   };
@@ -341,25 +363,41 @@ export default function OverlayWarp() {
   };
 
   const resetWarp = () => {
-    setWaist(0);
-    setWaistPosition(DEFAULT_WAIST_POSITION);
+    setLandmarkFit(null);
+    setWaist(null);
+    setWaistPosition(null);
     setLengthWarp({ scale: 1 });
     setHem(0);
     setSlope(0);
+    setSleeveStrength(DEFAULT_SLEEVE_STRENGTH);
+    setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
-  const autoAlign = () => {
+  const autoAlign = (shouldersOnly = false) => {
     if (!person || !garment || isAnalyzingMask) return;
-    // The photo supplies the target points. The saved garment mask supplies
-    // the matching points on the shirt when they are available.
-    const placement = uploadedShoulders
-      ? getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, uploadedShoulders, garmentAnchors?.shoulders)
-      : getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, garmentAnchors?.shoulders);
-    if (uploadedShoulders && useIllustratedPose) {
-      clearShirtLengthFit();
-      setUseIllustratedPose(false);
+    if (!landmarks) {
+      applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shirtShoulders));
+      return;
     }
-    applyPlacement(placement);
+    if (shouldersOnly) {
+      resetWarp();
+      setUseIllustratedPose(false);
+      applyPlacement(getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, landmarks.shoulders, shirtShoulders));
+      return;
+    }
+
+    // The detector gives us targets on the person. The saved garment regions give us the fabric to move.
+    const fit = getLandmarkShirtFit(landmarks, { width: W, height: H }, {
+      width: garment.naturalWidth, height: garment.naturalHeight,
+      shoulders: shirtShoulders, rows: torsoRows, sleeves: measurements?.sleeves,
+    });
+    setUseIllustratedPose(false);
+    if (hasExtraLandmarks || useIllustratedPose) {
+      resetWarp();
+      setLengthWarp(fit.lengthWarp);
+    }
+    setLandmarkFit(fit);
+    applyPlacement(fit.placement);
   };
 
   const fitShirt = () => {
@@ -469,6 +507,17 @@ export default function OverlayWarp() {
     };
   }, [person, garment, W, H]);
 
+  const garmentMask = measurements?.mask;
+  const partBounds = measurements?.bounds;
+  useEffect(() => {
+    const material = meshRef.current?.material as THREE.MeshBasicMaterial | undefined;
+    if (!material?.map || !garment) return;
+    // Keep the collar fabric and reveal the photo through the opening inside it.
+    material.map.image = (garmentMask && cutOutNeckOpening(garment, garmentMask, partBounds)) || garment;
+    material.map.needsUpdate = true;
+    renderRef.current();
+  }, [person, garment, garmentMask, partBounds, W, H]);
+
   //move, resize and rotate the garment
   useEffect(() => {
     const mesh = meshRef.current;
@@ -501,10 +550,21 @@ export default function OverlayWarp() {
     const columns = geometry.parameters.widthSegments + 1;
     const bodyWeights = parts && makeWarpWeights(parts, columns, (part) => part === "body");
     const shoulderWeights = parts && makeWarpWeights(parts, columns, (part) => part !== "neck");
+    const sleeveWeights = parts && (sleeveStrength > 0 || sleeveSpread < 1) && (landmarkFit?.leftSleeve || landmarkFit?.rightSleeve)
+      ? makeSleeveWeights(parts, columns)
+      : null;
+    const garmentWidth = garment.naturalWidth;
+    const shirtCenterX = measurements?.anchors.shoulders
+      ? (measurements.anchors.shoulders.left.x + measurements.anchors.shoulders.right.x) / 2
+      : garmentWidth / 2;
 
+    const torsoVertices = original.slice();
     for (let i = 0; i < pos.count; i++) {
       const ox = original[i * 3];     //-0.5 (left edge) to 0.5 (right edge)
       const oy = original[i * 3 + 1]; //top of the shirt is +aspect/2, bottom is -aspect/2
+      const waistWeight = landmarkFit?.waistWidthBand
+        ? getLandmarkWaistWeight(ox, oy, aspect, waistPosition, landmarkFit.waistWidthBand)
+        : 1;
       const warped = warpGridVertex(ox, oy, aspect, waist, hem, slope, {
         waistPosition,
         torsoCenter,
@@ -512,16 +572,61 @@ export default function OverlayWarp() {
         lengthAnchor,
         lengthAnchorSlope: lengthWarp.anchor?.shoulderLineSlope,
         bodyWeight: bodyWeights?.[i],
+        waistWeight,
+        waistFalloff: landmarkFit?.waistWidthBand ? "torso" : "gaussian",
         shoulderWeight: shoulderWeights?.[i],
       });
-      pos.setXYZ(i, warped.x, warped.y, 0);
+
+      torsoVertices[i * 3] = warped.x;
+      torsoVertices[i * 3 + 1] = warped.y;
     }
+    const triangles = geometry.index?.array;
+    if (triangles) keepWarpTrianglesOpen(original, torsoVertices, triangles);
+
+    // Fit sleeves as a second pass so their mask cannot stretch or reverse rows at the hem.
+    let finalVertices = sleeveWeights ? torsoVertices.slice() : torsoVertices;
+    if (sleeveWeights) {
+      const spreadPoints: { vertex: number; shoulderX: number; side: "left" | "right"; weight: number }[] = [];
+      for (let i = 0; i < pos.count; i++) {
+        if (sleeveWeights[i] === 0) continue;
+        const vertex = i * 3;
+        const source = { x: (original[vertex] + 0.5) * garmentWidth, y: (aspect / 2 - original[vertex + 1]) * garmentWidth };
+        const side = source.x < shirtCenterX ? "left" : "right";
+        const sleeve = side === "left" ? landmarkFit?.leftSleeve : landmarkFit?.rightSleeve;
+        if (!sleeve) continue;
+        const region = getSleeveRegionWeight(source, sleeve);
+        if (region === 0) continue;
+
+        if (sleeveStrength > 0) {
+          const weight = sleeveStrength * sleeveWeights[i] * region;
+          const moved = warpLandmarkSleevePoint(source, sleeve);
+          finalVertices[vertex] += weight * (moved.x / garmentWidth - 0.5 - torsoVertices[vertex]);
+          finalVertices[vertex + 1] += weight * (aspect / 2 - moved.y / garmentWidth - torsoVertices[vertex + 1]);
+        }
+        if (sleeveSpread < 1) {
+          const weight = region * (parts?.[i] === "arm" ? Math.max(0.75, sleeveWeights[i]) : sleeveWeights[i]);
+          spreadPoints.push({ vertex, shoulderX: sleeve.shoulder.x / garmentWidth - 0.5, side, weight });
+        }
+      }
+      if (triangles) keepWarpTrianglesOpen(torsoVertices, finalVertices, triangles);
+
+      // Reduce the outward spread separately, even when the mesh limits the arm bend.
+      if (spreadPoints.length > 0) {
+        const narrower = finalVertices.slice();
+        for (const { vertex, shoulderX, side, weight } of spreadPoints) {
+          narrower[vertex] = getSleeveSpreadX(finalVertices[vertex], shoulderX, side, 1 - (1 - sleeveSpread) * weight);
+        }
+        if (triangles) keepWarpTrianglesOpen(finalVertices, narrower, triangles);
+        finalVertices = narrower;
+      }
+    }
+    (pos.array as Float32Array).set(finalVertices);
     pos.needsUpdate = true;
 
     //show grid lines if the checkbox is checked, otherwise hide them
     (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
     renderRef.current();
-  }, [waist, waistPosition, lengthWarp, hem, slope, showGrid, person, garment, measurements]);
+  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveSpread, showGrid, person, garment, measurements, landmarkFit]);
 
   //helper function to create a slider input with a label
   // An image with large transparent margins can need a fit outside the
@@ -538,12 +643,12 @@ export default function OverlayWarp() {
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <Link href="/studio">← Back to Studio</Link>
       <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Overlay warp lab</h1>
-      <p style={{ margin: "12px 0" }}>Fit a top with shoulder JSON or use the demo body points. Saved garment regions guide alignment and warp controls.</p>
+      <p style={{ margin: "12px 0" }}>Fit a top with landmark JSON or use the illustrated demo. Save the garment regions for torso and sleeve fitting.</p>
       <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
       <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
       <FilePicker
-        label="Choose shoulder JSON for this photo"
+        label="Choose landmark JSON for this photo"
         accept=".json,application/json"
         loadedName={shoulderJson?.name}
         disabled={!person}
@@ -564,7 +669,7 @@ export default function OverlayWarp() {
         <p role="status" aria-live="polite">
           Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
           {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
-          {useIllustratedPose ? " Using the illustrated shoulder and hip points." : uploadedShoulders && " Detected shoulder points loaded."}
+          {useIllustratedPose ? " Using the illustrated shoulder and hip points." : landmarks && " Detected body points loaded."}
           {isLoadingDemo && " Loading demo images…"}
         </p>
         <label style={{ display: "block", marginBottom: 8 }}>
@@ -573,9 +678,9 @@ export default function OverlayWarp() {
             checked={canShowPhotoLayers && showPhotoLayers}
             disabled={!canShowPhotoLayers}
             aria-describedby={!canShowPhotoLayers && !rendererError ? "photo-layers-help" : undefined}
-            onChange={(event) => setShowPhotoLayers(event.target.checked)}
+            onChange={(event) => setPhotoLayersOverride(event.target.checked)}
           />
-          {" "}Clean up original shirt and show forearms and hands
+          {" "}Clean up original shirt and keep crossed arms in front
         </label>
         {!canShowPhotoLayers && !rendererError && (
           <p id="photo-layers-help" style={{ margin: "0 0 8px" }}>
@@ -605,26 +710,6 @@ export default function OverlayWarp() {
         {showPhotoLayers && canShowPhotoLayers && (
           <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms" />
         )}
-        {/* The dots stay on the photo as the garment moves around them. */}
-        {person && Object.entries({ ...shoulderMarkers, ...DEMO_LEG_POINTS }).map(([name, point]) => (
-          <div
-            key={name}
-            style={{
-              position: "absolute",
-              left: `${point.x * 100}%`,
-              top: `${point.y * 100}%`,
-              transform: "translate(-50%, -50%)",
-              width: 12,
-              height: 12,
-              borderRadius: "50%",
-              background: "red",
-              border: "2px solid white",
-              zIndex: 10,
-              pointerEvents: "none",
-            }}
-            title={name}
-          />
-        ))}
       </div>
       <fieldset disabled={!person || !garment || Boolean(rendererError)} style={{ border: 0, padding: 0, margin: "16px 0", opacity: !person || !garment || rendererError ? 0.5 : 1 }}>
       <legend style={{ fontWeight: 700 }}>Placement and warp controls</legend>
@@ -632,11 +717,17 @@ export default function OverlayWarp() {
       <h4>Placement</h4>
       <button
         style={buttonStyle}
-        onClick={autoAlign}
+        onClick={() => autoAlign()}
         disabled={!person || !garment || isAnalyzingMask}
       >
-        {uploadedShoulders ? "Align to detected shoulders" : "Align to demo shoulders"}
+        {hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : "Align to demo shoulders"}
       </button>
+      {" "}
+      {hasExtraLandmarks && (
+        <button style={buttonStyle} onClick={() => autoAlign(true)} disabled={!person || !garment || isAnalyzingMask}>
+          Align to shoulders only
+        </button>
+      )}
       {" "}
       {personAsset?.isDemo && (
         <>
@@ -652,19 +743,40 @@ export default function OverlayWarp() {
       {personAsset?.isDemo && garment && !shirtFit && !isAnalyzingMask && (
         <p>Save a garment mask that shows both shirt shoulders and the hem to enable the demo shirt fit.</p>
       )}
-      {shirtFit?.lengthLimited && <p>The shirt hem fit uses the closest length inside the slider’s range.</p>}
+      {hasExtraLandmarks && garment && !shirtShoulders && !isAnalyzingMask && (
+        <p>Save the garment regions to enable the torso and sleeve fit. Shoulder alignment is available now.</p>
+      )}
+      {landmarkFit && (
+        <p role="status">{[
+          landmarkFit.usesShoulderEdges ? "Outer shoulders fitted" : "Shoulder joints fitted",
+          landmarkFit.usesHips ? "Hem fitted" : null,
+          landmarkFit.usesWaist ? "Waist fitted" : null,
+          landmarkFit.leftSleeve && sleeveStrength > 0 ? "Image-left sleeve fitted" : null,
+          landmarkFit.rightSleeve && sleeveStrength > 0 ? "Image-right sleeve fitted" : null,
+        ].filter(Boolean).join(". ")}.</p>
+      )}
+      {(landmarkFit?.lengthLimited || (useIllustratedPose && shirtFit?.lengthLimited)) && (
+        <p>The shirt hem fit uses the closest length inside the slider’s range.</p>
+      )}
       {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
       {slider("y", y, setY, 0, 1, 0.01, fittedPlacement?.y)}
       {slider("size", scale, setScale, 0.1, 1.5, 0.01, fittedPlacement?.scale)}
       {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5, fittedPlacement?.rotation)}
 
       <h4>Warp</h4>
+      {(landmarkFit?.leftSleeve || landmarkFit?.rightSleeve) && (
+        <>
+          {slider("sleeve adjustment", sleeveStrength, setSleeveStrength, 0, 1, 0.05)}
+          {slider("sleeve spread", sleeveSpread, setSleeveSpread, 0.55, 1, 0.05)}
+          <p>Lower sleeve spread to pull the outside edges in. Sleeve adjustment controls the bend.</p>
+        </>
+      )}
       {slider(
         "length (1.00 = original)", lengthWarp.scale,
         (scale) => setLengthWarp((previous) => ({ ...previous, scale })),
         MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01,
       )}
-      {slider("waist narrowing", waist, setWaist, 0, 0.5, 0.01)}
+      {slider("waist narrowing", waist, setWaist, -0.3, 0.5, 0.01)}
       {slider("waist position", waistPosition, setWaistPosition, 0.25, 0.8, 0.01)}
       {slider("hem width", hem, setHem, -0.3, 0.5, 0.01)}
       {slider("shoulder slope", slope, setSlope, -0.1, 0.25, 0.01)}

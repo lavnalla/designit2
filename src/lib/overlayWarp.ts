@@ -20,24 +20,43 @@ export const MAX_GARMENT_LENGTH = 1.35;
 
 type Point = { x: number; y: number };
 type PointPair = { left: Point; right: Point };
+type OptionalPointPair = { left: Point | null; right: Point | null };
 type ShoulderImage = { width: number; height: number; shoulders: PointPair };
 type GarmentRow = { y: number; leftX: number; rightX: number; width: number };
+
+export type PersonLandmarks = ShoulderImage & {
+  chestCenter: Point | null;
+  shoulderEdges: OptionalPointPair;
+  hips: OptionalPointPair;
+  hipCenter: Point | null;
+  waist: OptionalPointPair;
+  elbows: OptionalPointPair;
+  wrists: OptionalPointPair;
+  confidence: number | null;
+  clamped: boolean;
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isUnitNumber(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 1;
+}
+
+function readNormalizedPoint(value: unknown): Point | null {
+  if (!isRecord(value)) return null;
+  const { x, y } = value;
+  return isUnitNumber(x) && isUnitNumber(y) ? { x, y } : null;
+}
+
 function readShoulderPoint(value: unknown, field: string): Point {
-  if (isRecord(value)) {
-    const { x, y } = value;
-    if (typeof x === "number" && x >= 0 && x <= 1 && typeof y === "number" && y >= 0 && y <= 1) {
-      return { x, y };
-    }
-  }
+  const point = readNormalizedPoint(value);
+  if (point) return point;
   throw new Error(`Shoulder JSON needs ${field} with x and y between 0 and 1.`);
 }
 
-export function parsePersonShoulderJson(value: unknown): { width: number; height: number; shoulders: PointPair } {
+function readLandmarkInputs(value: unknown) {
   if (!isRecord(value)) {
     throw new Error("Expected a shoulder JSON object with image and anchors.");
   }
@@ -61,10 +80,43 @@ export function parsePersonShoulderJson(value: unknown): { width: number; height
   }
 
   // The garment fit expects the left and right sides as seen in the photo.
-  const shoulders = first.x <= second.x
-    ? { left: first, right: second }
-    : { left: second, right: first };
-  return { width: image.width, height: image.height, shoulders };
+  const swapped = first.x > second.x;
+  const shoulders = swapped ? { left: second, right: first } : { left: first, right: second };
+  return { width: image.width, height: image.height, shoulders, anchors, swapped };
+}
+
+export function parsePersonShoulderJson(value: unknown): { width: number; height: number; shoulders: PointPair } {
+  const { width, height, shoulders } = readLandmarkInputs(value);
+  return { width, height, shoulders };
+}
+
+export function parsePersonLandmarkJson(value: unknown): PersonLandmarks {
+  const { width, height, shoulders, anchors, swapped } = readLandmarkInputs(value);
+  // Keep side labels tied to the shoulders even when a wrist crosses the other arm.
+  const shoulderSidedPair = (leftValue: unknown, rightValue: unknown): OptionalPointPair => {
+    const left = readNormalizedPoint(leftValue);
+    const right = readNormalizedPoint(rightValue);
+    return swapped ? { left: right, right: left } : { left, right };
+  };
+
+  return {
+    width,
+    height,
+    shoulders,
+    chestCenter: readNormalizedPoint(anchors.chestCenter),
+    shoulderEdges: shoulderSidedPair(anchors.shoulderEdgeLeft, anchors.shoulderEdgeRight),
+    hips: shoulderSidedPair(anchors.hipLeft, anchors.hipRight),
+    hipCenter: readNormalizedPoint(anchors.hipCenter),
+    // Waist edges are measured independently by image side.
+    waist: {
+      left: readNormalizedPoint(anchors.waistLeft),
+      right: readNormalizedPoint(anchors.waistRight),
+    },
+    elbows: shoulderSidedPair(anchors.elbowLeft, anchors.elbowRight),
+    wrists: shoulderSidedPair(anchors.wristLeft, anchors.wristRight),
+    confidence: isUnitNumber(anchors.confidence) ? anchors.confidence : null,
+    clamped: anchors.clamped === true,
+  };
 }
 
 function checkImageDimensions(...dimensions: number[]) {
@@ -273,6 +325,8 @@ type WarpOptions = {
   lengthAnchor?: number;
   lengthAnchorSlope?: number;
   bodyWeight?: number;
+  waistWeight?: number;
+  waistFalloff?: "gaussian" | "torso";
   shoulderWeight?: number;
 };
 
@@ -291,6 +345,8 @@ export function warpGridVertex(
     lengthAnchor = 0,
     lengthAnchorSlope = 0,
     bodyWeight = 1,
+    waistWeight = 1,
+    waistFalloff = "gaussian",
     shoulderWeight = 1,
   }: WarpOptions = {},
 ) {
@@ -299,8 +355,10 @@ export function warpGridVertex(
   const waistShift = waistPosition - DEFAULT_WAIST_POSITION;
   const hemStart = 0.7 + waistShift;
   const hemRange = Math.max(Number.EPSILON, 0.3 - waistShift);
+  // An automatic torso profile already blends from the shoulders through the hem.
+  const localWaist = waistFalloff === "torso" ? 1 : Math.exp(-Math.pow((v - waistPosition) / 0.18, 2));
   const warpedX = (originalX - torsoCenter)
-    * (1 - waist * Math.exp(-Math.pow((v - waistPosition) / 0.18, 2)))
+    * (1 - waist * waistWeight * localWaist)
     * (1 + hem * Math.max(0, (v - hemStart) / hemRange))
     + torsoCenter;
   const shoulderOffset = slope * aspect * Math.abs(originalX - torsoCenter) * 2 * Math.max(0, 1 - v / 0.25);

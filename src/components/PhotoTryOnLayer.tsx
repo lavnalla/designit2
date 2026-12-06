@@ -8,8 +8,8 @@ type PersonAnalysis = ReturnType<typeof import("../lib/photoTryOnParsing").parse
 
 const layerDetails = {
   arms: {
-    loading: "Detecting visible forearms and hands…",
-    empty: "No visible forearms or hands detected in this photo.",
+    loading: "Checking for forearms and hands across the shirt…",
+    empty: null,
     failed: "Arm detection failed. Turn the combined option off and on to retry.",
     zIndex: 3,
     messageTop: 48,
@@ -57,7 +57,7 @@ async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind) {
       return photoTryOn.cleanOriginalShirt(person);
     }
     const person = await source.person;
-    return photoTryOn.getVisibleArmLayer(person);
+    return photoTryOn.getVisibleArmLayer(person, { torsoOnly: true });
   })();
   cache.set(photo, request);
 
@@ -73,7 +73,7 @@ export default function PhotoTryOnLayer({ photo, kind }: { photo: HTMLImageEleme
   const details = layerDetails[kind];
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [layer, setLayer] = useState<RGBAImage | null>(null);
-  const [message, setMessage] = useState(details.loading);
+  const [message, setMessage] = useState<string | null>(details.loading);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,9 +103,9 @@ export default function PhotoTryOnLayer({ photo, kind }: { photo: HTMLImageEleme
       aria-hidden="true"
       style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: details.zIndex }}
     />
-  ) : (
+  ) : message ? (
     <p role="status" style={{ position: "absolute", top: details.messageTop, left: 8, right: 8, zIndex: 5, width: "fit-content", margin: 0, padding: "5px 8px", borderRadius: 4, background: "#fff" }}>
       {message}
     </p>
-  );
+  ) : null;
 }

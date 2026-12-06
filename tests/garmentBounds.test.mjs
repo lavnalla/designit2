@@ -1,6 +1,8 @@
 import test, { beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cutOutMarkedNeckOpening,
+  cutOutNeckOpening,
   extractGarmentBounds, extractTorsoRowBoundaries,
   extractGarmentAnchorPoints, extractGarmentShapeProfiles,
   extractGarmentVertexParts, measureGarmentCutout, measureGarmentMask,
@@ -9,12 +11,16 @@ import {
 // Pixel fixtures exercise the measurement algorithms without a browser dependency.
 // Real image decoding and WebGL rendering still need the documented browser smoke test.
 let fixtures;
+let canvasCreations;
 let canvasReads;
+let canvasWrites;
 let oldImage;
 let oldDocument;
 beforeEach(() => {
   fixtures = new Map();
+  canvasCreations = 0;
   canvasReads = 0;
+  canvasWrites = [];
   oldImage = globalThis.Image;
   oldDocument = globalThis.document;
   globalThis.Image = class {
@@ -29,6 +35,7 @@ beforeEach(() => {
   };
   globalThis.document = {
     createElement() {
+      canvasCreations += 1;
       let image;
       return { getContext: () => ({
         drawImage: (loaded) => { image = loaded; },
@@ -36,6 +43,7 @@ beforeEach(() => {
           canvasReads += 1;
           return { data: image.data.slice() };
         },
+        putImageData: ({ data }) => { canvasWrites.push(data.slice()); },
       }) };
     },
   };
@@ -132,6 +140,35 @@ test("measures a saved mask with one canvas read and preserves the legacy result
   assert.deepEqual(result.rows, await extractTorsoRowBoundaries(key));
   assert.deepEqual(result.anchors, await extractGarmentAnchorPoints(key));
   assert.deepEqual(result.profiles, await extractGarmentShapeProfiles(key));
+  assert.equal(result.sleeves, undefined);
+});
+
+test("measures both painted sleeve cuffs without following a stray red pixel", async () => {
+  const key = fixture(82, 60, ({ rect, pixel }) => {
+    rect(32, 8, 55, 53, [0, 255, 0, 255]);
+    rect(15, 10, 31, 21, [255, 0, 0, 255]);
+    rect(56, 10, 72, 21, [255, 0, 0, 255]);
+    pixel(7, 11, [255, 0, 0, 255]);
+  });
+  const { sleeves, anchors } = await measureGarmentMask(key);
+  assert.deepEqual(sleeves.left.shoulder, anchors.shoulders.left);
+  assert.deepEqual(sleeves.right.shoulder, anchors.shoulders.right);
+  assert.ok(sleeves.left.cuff.x >= 15 && sleeves.left.cuff.x <= 17);
+  assert.ok(sleeves.right.cuff.x >= 70 && sleeves.right.cuff.x <= 72);
+  assert.ok(Math.abs(sleeves.left.cuff.y - 15.5) < 2);
+  assert.equal(sleeves.right.cuff.y, 15.5);
+});
+
+test("keeps an available cuff when the opposite sleeve is missing or detached", async () => {
+  const key = fixture(82, 66, ({ rect }) => {
+    rect(32, 8, 55, 53, [0, 255, 0, 255]);
+    rect(26, 10, 31, 49, [255, 0, 0, 255]);
+    rect(74, 50, 80, 62, [255, 0, 0, 255]);
+  });
+  const { sleeves } = await measureGarmentMask(key);
+  assert.ok(sleeves.left.cuff.y >= 46);
+  assert.equal(sleeves.left.cuff.x, 28.5);
+  assert.equal(sleeves.right, null);
 });
 
 test("measures a cutout's alpha without padding or upper-body landmarks", () => {
@@ -158,6 +195,109 @@ test("rejects opaque, empty, or too sparse cutouts", () => {
   for (const key of [opaque, empty, sparse]) {
     assert.equal(measureGarmentCutout(fixtures.get(key)), null);
   }
+});
+
+test("neck opening paint clears only the marked texture alpha", () => {
+  const key = fixture(4, 1, ({ pixel }) => {
+    pixel(0, 0, [5, 10, 15, 255]);
+    pixel(1, 0, [25, 30, 35, 200]);
+    pixel(2, 0, [45, 50, 55, 180]);
+    pixel(3, 0, [65, 70, 75, 220]);
+  });
+  const image = fixtures.get(key);
+  const mask = {
+    width: 4, height: 1,
+    data: new Uint8ClampedArray([
+      255, 0, 255, 255, // Fully painted opening.
+      247, 12, 250, 128, // Soft edge of the paint.
+      0, 0, 255, 255, // Blue marks the fabric around the opening.
+      255, 0, 255, 0,
+    ]),
+  };
+  const texture = cutOutMarkedNeckOpening(image, mask);
+  assert.deepEqual([texture.width, texture.height], [4, 1]);
+  assert.equal(canvasCreations, 1);
+  assert.equal(canvasReads, 1);
+  assert.deepEqual([...canvasWrites[0]], [
+    5, 10, 15, 0,
+    25, 30, 35, 100,
+    45, 50, 55, 180,
+    65, 70, 75, 220,
+  ]);
+  assert.equal(image.data[3], 255);
+});
+
+test("neck opening skips unmarked and mismatched masks before creating a canvas", () => {
+  const image = fixtures.get(fixture(1, 1, ({ pixel }) => pixel(0, 0, [5, 10, 15, 255])));
+  const data = new Uint8ClampedArray([0, 0, 255, 255]);
+  assert.equal(cutOutMarkedNeckOpening(image, { width: 1, height: 1, data }), null);
+  const mark = new Uint8ClampedArray([255, 0, 255, 255]);
+  assert.equal(cutOutMarkedNeckOpening(image, { width: 2, height: 1, data: mark }), null);
+  assert.equal(canvasCreations, 0);
+});
+
+test("neck opening clears the island and back collar while keeping the front rim and sides", () => {
+  const image = fixtures.get(fixture(20, 24, ({ rect }) => rect(0, 0, 19, 23, [5, 10, 15, 255])));
+  const key = fixture(20, 24, ({ rect }) => {
+    rect(7, 2, 12, 8, [0, 0, 255, 255]);
+    rect(8, 4, 11, 7, [0, 255, 0, 255]);
+    rect(3, 9, 16, 21, [0, 255, 0, 255]);
+  });
+  const { data } = fixtures.get(key);
+  const texture = cutOutNeckOpening(image, { width: 20, height: 24, data });
+  assert.deepEqual([texture.width, texture.height], [20, 24]);
+  assert.equal(canvasCreations, 1);
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 20; x++) {
+      const openingOrBackCollar = x >= 8 && x <= 11 && y >= 2 && y <= 7;
+      assert.equal(canvasWrites[0][(y * 20 + x) * 4 + 3], openingOrBackCollar ? 0 : 255);
+    }
+  }
+});
+
+test("an open collar or an absent collar does not create an automatic opening", () => {
+  const image = fixtures.get(fixture(20, 24, ({ rect }) => rect(0, 0, 19, 23, [5, 10, 15, 255])));
+  const open = fixture(20, 24, ({ rect, pixel }) => {
+    rect(7, 2, 12, 8, [0, 0, 255, 255]);
+    rect(8, 3, 11, 7, [0, 255, 0, 255]);
+    pixel(7, 2, [0, 0, 0, 0]); // A diagonal connection to the exterior.
+    rect(3, 9, 16, 21, [0, 255, 0, 255]);
+  });
+  const absent = fixture(20, 24, ({ rect }) => rect(3, 4, 16, 21, [0, 255, 0, 255]));
+  for (const key of [open, absent]) {
+    const { data } = fixtures.get(key);
+    assert.equal(cutOutNeckOpening(image, { width: 20, height: 24, data }), null);
+  }
+  assert.equal(canvasCreations, 0);
+});
+
+test("two enclosed candidates leave the neckline for manual paint", () => {
+  const image = fixtures.get(fixture(28, 30, ({ rect }) => rect(0, 0, 27, 29, [5, 10, 15, 255])));
+  const key = fixture(28, 30, ({ rect }) => {
+    rect(8, 2, 19, 8, [0, 0, 255, 255]);
+    rect(9, 3, 12, 7, [0, 255, 0, 255]);
+    rect(15, 3, 18, 7, [0, 255, 0, 255]);
+    rect(3, 9, 24, 28, [0, 255, 0, 255]);
+  });
+  const { data } = fixtures.get(key);
+  assert.equal(cutOutNeckOpening(image, { width: 28, height: 30, data }), null);
+  assert.equal(canvasCreations, 0);
+});
+
+test("legacy magenta paint controls the interior and still clears a confident back collar", () => {
+  const image = fixtures.get(fixture(20, 24, ({ rect }) => rect(0, 0, 19, 23, [5, 10, 15, 255])));
+  const key = fixture(20, 24, ({ rect, pixel }) => {
+    rect(7, 2, 12, 8, [0, 0, 255, 255]);
+    rect(8, 3, 11, 7, [0, 255, 0, 255]);
+    rect(3, 9, 16, 21, [0, 255, 0, 255]);
+    pixel(10, 4, [255, 0, 255, 255]);
+  });
+  const { data } = fixtures.get(key);
+  assert.ok(cutOutNeckOpening(image, { width: 20, height: 24, data }));
+  assert.equal(canvasWrites[0][(4 * 20 + 10) * 4 + 3], 0);
+  assert.equal(canvasWrites[0][(4 * 20 + 9) * 4 + 3], 255);
+  assert.equal(canvasWrites[0][(2 * 20 + 10) * 4 + 3], 0);
+  assert.equal(canvasWrites[0][(8 * 20 + 10) * 4 + 3], 255);
 });
 
 test("maps mesh UVs to mask regions with the vertical axis flipped", async () => {

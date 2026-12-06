@@ -7,8 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:overlay": "node --test tests/garmentBounds.test.mjs tests/overlayWarp.test.mjs tests/overlayPage.test.mjs",
-    "lint:overlay": "eslint app/overlay-warp/page.tsx src/lib/garmentBounds.ts src/lib/overlayWarp.ts",
+    "test:overlay": "node --test tests/garmentBounds.test.mjs tests/overlayWarp.test.mjs tests/overlayPage.test.mjs tests/shirtLandmarkFit.test.mjs tests/shirtLandmarkTorso.test.mjs",
+    "lint:overlay": "eslint app/overlay-warp/page.tsx src/lib/garmentBounds.ts src/lib/overlayWarp.ts src/lib/shirtLandmarkFit.ts src/lib/shirtLandmarkTorso.ts",
     "typecheck:overlay": "tsc --project tsconfig.overlay.json",
     "check:overlay": "npm run test:overlay && npm run lint:overlay && npm run typecheck:overlay"
   },

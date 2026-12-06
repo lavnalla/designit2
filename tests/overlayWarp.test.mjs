@@ -9,6 +9,7 @@ import {
   getShirtHemFit,
   getShoulderAlignment,
   makeWarpWeights,
+  parsePersonLandmarkJson,
   parsePersonShoulderJson,
   warpGridVertex,
 } from "../src/lib/overlayWarp.ts";
@@ -70,6 +71,7 @@ test("arm layer keeps the original forearm and hand pixels over a crossed-arm ph
   };
   const forearmPixel = setPixel(44, 53, HUMAN_BODY_SKIN, skin);
   const handPixel = setPixel(69, 47, HUMAN_BODY_SKIN, hand);
+  const outsideTorso = setPixel(23, 58, HUMAN_BODY_SKIN, skin);
   const upperArm = setPixel(26, 39, HUMAN_BODY_SKIN, skin);
   const torso = setPixel(52, 70, HUMAN_BODY_SKIN, skin);
   const oldShirt = setPixel(50, 51, HUMAN_CLOTHES, skin);
@@ -82,14 +84,45 @@ test("arm layer keeps the original forearm and hand pixels over a crossed-arm ph
   const readPixel = (offset) => [...layer.data.slice(offset, offset + 4)];
   assert.deepEqual(readPixel(forearmPixel), skin);
   assert.deepEqual(readPixel(handPixel), hand);
+  assert.deepEqual(readPixel(outsideTorso), skin);
   for (const offset of [upperArm, torso, oldShirt, cheek]) {
     assert.deepEqual(readPixel(offset), [0, 0, 0, 0]);
   }
+
+  const torsoLayer = getVisibleArmLayer({ image, human, pose }, { torsoOnly: true });
+  assert.ok(torsoLayer);
+  assert.deepEqual([...torsoLayer.data.slice(forearmPixel, forearmPixel + 4)], skin);
+  assert.deepEqual([...torsoLayer.data.slice(handPixel, handPixel + 4)], hand);
+  assert.deepEqual([...torsoLayer.data.slice(outsideTorso, outsideTorso + 4)], [0, 0, 0, 0]);
 
   assert.equal(getVisibleArmLayer({ image, human, pose: null }), null);
   pose[16].visibility = 0.1;
   pose[20].visibility = 0.1;
   assert.equal(getVisibleArmLayer({ image, human, pose }), null);
+});
+
+test("torso-only arm layer leaves a hanging forearm and hand under the new sleeve", () => {
+  const width = 100;
+  const height = 100;
+  const image = { data: new Uint8ClampedArray(width * height * 4), width, height };
+  const human = new Uint8Array(width * height);
+  const pose = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
+  pose[11] = { x: 0.72, y: 0.25, visibility: 1 };
+  pose[12] = { x: 0.28, y: 0.25, visibility: 1 };
+  pose[14] = { x: 0.3, y: 0.54, visibility: 1 };
+  pose[16] = { x: 0.3, y: 0.78, visibility: 1 };
+  pose[20] = { x: 0.3, y: 0.81, visibility: 1 };
+
+  // The inner edge of a hanging arm can project into the torso outline.
+  for (const y of [65, 81]) {
+    const pixel = y * width + 30;
+    human[pixel] = HUMAN_BODY_SKIN;
+    image.data.set([160, 110, 80, 255], pixel * 4);
+  }
+
+  const person = { image, human, pose };
+  assert.ok(getVisibleArmLayer(person));
+  assert.equal(getVisibleArmLayer(person, { torsoOnly: true }), null);
 });
 
 test("shirt cleanup fills the old shirt and sleeves while preserving the rest of the photo", () => {
@@ -115,6 +148,9 @@ test("shirt cleanup fills the old shirt and sleeves while preserving the rest of
   const skin = [143, 105, 84, 239];
   paint([0, 0, 99, 119], 0, HUMAN_BACKGROUND, [41, 87, 126, 255]);
   paint([31, 30, 69, 76], 2, HUMAN_CLOTHES, shirt);
+  // The visible shirt rises above the pose torso's flat top at the shoulders.
+  paint([31, 23, 38, 30], 2, HUMAN_CLOTHES, shirt);
+  paint([62, 23, 69, 30], 32, HUMAN_CLOTHES, shirt);
   paint([12, 33, 32, 54], 32, HUMAN_CLOTHES, shirt);
   paint([68, 33, 89, 54], 32, HUMAN_CLOTHES, shirt);
   paint([9, 51, 22, 70], 0, HUMAN_BODY_SKIN, skin);
@@ -145,6 +181,11 @@ test("shirt cleanup fills the old shirt and sleeves while preserving the rest of
   assert.notDeepEqual(cleanedPixel(50, 50), shirt);
   assert.notDeepEqual(cleanedPixel(26, 43), shirt);
   assert.notDeepEqual(cleanedPixel(74, 44), shirt);
+  for (const x of [36, 64]) {
+    const filled = cleanedPixel(x, 24);
+    assert.notDeepEqual(filled, shirt);
+    assert.ok(filled[0] > filled[1] && filled[1] > filled[2], "shoulder fill should use the visible skin color");
+  }
   assert.deepEqual(cleanedPixel(12, 33), [41, 87, 126, 221]);
 
   for (let pixel = 0; pixel < human.length; pixel += 1) {
@@ -248,6 +289,88 @@ test("shoulder JSON rejects missing, out-of-range, and identical shoulder points
     assert.throws(() => parsePersonShoulderJson({ image, anchors: { shoulderLeft: left, shoulderRight } }), /anchors\.shoulderRight/);
   }
   assert.throws(() => parsePersonShoulderJson({ image, anchors: { shoulderLeft: left, shoulderRight: left } }), /distinct/);
+});
+
+test("expanded landmark JSON keeps the normalized anchors and quality flags", () => {
+  const image = { width: 768, height: 1024 };
+  const anchors = {
+    chestCenter: { x: 0.485, y: 0.281 },
+    shoulderLeft: { x: 0.345, y: 0.292 },
+    shoulderRight: { x: 0.625, y: 0.27 },
+    shoulderEdgeLeft: { x: 0.31, y: 0.2947 },
+    shoulderEdgeRight: { x: 0.66, y: 0.2673 },
+    hipLeft: { x: 0.4, y: 0.56 },
+    hipRight: { x: 0.58, y: 0.55 },
+    hipCenter: { x: 0.49, y: 0.555 },
+    waistLeft: { x: 0.3747, y: 0.5151 },
+    waistRight: { x: 0.6025, y: 0.5127 },
+    elbowLeft: { x: 0.3, y: 0.43 },
+    elbowRight: { x: 0.67, y: 0.42 },
+    wristLeft: { x: 0.31, y: 0.57 },
+    wristRight: { x: 0.66, y: 0.56 },
+    confidence: 0.98,
+    clamped: true,
+  };
+  assert.deepEqual(parsePersonLandmarkJson({ image, anchors, pixels: { shoulderWidth: 216 }, placement: { width: 216 } }), {
+    ...image,
+    shoulders: { left: anchors.shoulderLeft, right: anchors.shoulderRight },
+    chestCenter: anchors.chestCenter,
+    shoulderEdges: { left: anchors.shoulderEdgeLeft, right: anchors.shoulderEdgeRight },
+    hips: { left: anchors.hipLeft, right: anchors.hipRight },
+    hipCenter: anchors.hipCenter,
+    waist: { left: anchors.waistLeft, right: anchors.waistRight },
+    elbows: { left: anchors.elbowLeft, right: anchors.elbowRight },
+    wrists: { left: anchors.wristLeft, right: anchors.wristRight },
+    confidence: 0.98,
+    clamped: true,
+  });
+});
+
+test("expanded landmark JSON keeps crossed wrists with their shoulders and waist edges on their image side", () => {
+  const anchors = {
+    shoulderLeft: { x: 0.7, y: 0.3 },
+    shoulderRight: { x: 0.3, y: 0.26 },
+    shoulderEdgeLeft: { x: 0.75, y: 0.3 },
+    shoulderEdgeRight: { x: 0.25, y: 0.26 },
+    hipLeft: { x: 0.65, y: 0.6 },
+    hipRight: null,
+    waistLeft: { x: 0.34, y: 0.55 },
+    waistRight: { x: 0.66, y: 0.55 },
+    elbowLeft: { x: 0.8, y: 0.49 },
+    elbowRight: { x: 0.2, y: 0.48 },
+    wristLeft: { x: 0.35, y: 0.47 },
+    wristRight: { x: 0.65, y: 0.5 },
+  };
+  const pose = parsePersonLandmarkJson({ image: { width: 768, height: 1024 }, anchors });
+  assert.deepEqual(pose.shoulders, { left: anchors.shoulderRight, right: anchors.shoulderLeft });
+  assert.deepEqual(pose.shoulderEdges, { left: anchors.shoulderEdgeRight, right: anchors.shoulderEdgeLeft });
+  assert.deepEqual(pose.hips, { left: null, right: anchors.hipLeft });
+  assert.deepEqual(pose.waist, { left: anchors.waistLeft, right: anchors.waistRight });
+  assert.deepEqual(pose.elbows, { left: anchors.elbowRight, right: anchors.elbowLeft });
+  assert.deepEqual(pose.wrists, { left: anchors.wristRight, right: anchors.wristLeft });
+});
+
+test("expanded landmark JSON drops only unusable optional anchors and still requires shoulders", () => {
+  const image = { width: 768, height: 1024 };
+  const anchors = {
+    shoulderLeft: { x: 0.3, y: 0.3 },
+    shoulderRight: { x: 0.7, y: 0.25 },
+    chestCenter: { x: 0.5, y: NaN },
+    hipCenter: { x: 0.5, y: 1.1 },
+    elbowLeft: { x: 0, y: 1 },
+    elbowRight: { x: "0.7", y: 0.4 },
+    confidence: 1.01,
+    clamped: "true",
+  };
+  const pose = parsePersonLandmarkJson({ image, anchors });
+  assert.equal(pose.chestCenter, null);
+  assert.equal(pose.hipCenter, null);
+  assert.deepEqual(pose.hips, { left: null, right: null });
+  assert.deepEqual(pose.elbows, { left: anchors.elbowLeft, right: null });
+  assert.deepEqual(pose.wrists, { left: null, right: null });
+  assert.equal(pose.confidence, null);
+  assert.equal(pose.clamped, false);
+  assert.throws(() => parsePersonLandmarkJson({ image, anchors: { ...anchors, shoulderLeft: null } }), /anchors\.shoulderLeft/);
 });
 
 test("invalid person shoulders fail before a fit can distort the mesh", () => {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import vm from "node:vm";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -16,6 +16,15 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 });
 const module = { exports: {} };
+const geometryHook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (/\/shirtLandmark(?:Fit|Torso)\.ts$/.test(context.parentURL ?? "") &&
+        ["./overlayWarp", "./shirtLandmarkTorso"].includes(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
 vm.runInNewContext(outputText, {
   module, exports: module.exports,
   require: (id) => {
@@ -24,15 +33,19 @@ vm.runInNewContext(outputText, {
     if (id.endsWith("/PhotoTryOnLayer")) return () => null;
     if (id.endsWith("/overlayWarp")) return require("../src/lib/overlayWarp.ts");
     if (id.endsWith("/garmentBounds")) return require("../src/lib/garmentBounds.ts");
+    if (id.endsWith("/shirtLandmarkFit")) return require("../src/lib/shirtLandmarkFit.ts");
+    if (id.endsWith("/shirtLandmarkTorso")) return require("../src/lib/shirtLandmarkTorso.ts");
     return require(id);
   },
 }, { filename: "overlay-warp-page.cjs" });
+geometryHook.deregister();
 const html = renderToStaticMarkup(React.createElement(module.exports.default));
 
 test("unloaded images show setup instructions rather than failed measurements", () => {
   assert.match(html, /Person: not loaded/);
   assert.match(html, /Garment: not loaded/);
   assert.match(html, /Load a garment first/);
+  assert.match(html, /Choose landmark JSON for this photo/);
   assert.doesNotMatch(html, /profile points:|opening not detected|shoulder points not detected/);
 });
 
@@ -44,6 +57,6 @@ test("placement and warp controls remain disabled until images are loaded", () =
 
 test("one disabled control covers shirt cleanup and arm layering until images are loaded", () => {
   assert.equal([...html.matchAll(/<input type="checkbox" disabled="" aria-describedby="photo-layers-help"/g)].length, 1);
-  assert.match(html, /Clean up original shirt and show forearms and hands/);
+  assert.match(html, /Clean up original shirt and keep crossed arms in front/);
   assert.match(html, /Upload a real person photo and load a garment to enable shirt cleanup and arm layering/);
 });
