@@ -1,0 +1,33 @@
+{
+  "$schema": "designit2-cv-contract-v1",
+  "description": "Shared data contract between CV (bodyAnchors.ts), 3D/Integration, and Frontend sliders.",
+  "imageDimensions": {
+    "width": 768,
+    "height": 1024
+  },
+  "anchors": {
+    "chestCenter": {
+      "x": 0.485,
+      "y": 0.281
+    },
+    "shoulderLeft": {
+      "x": 0.345,
+      "y": 0.292
+    },
+    "shoulderRight": {
+      "x": 0.625,
+      "y": 0.270
+    },
+    "shoulderWidth": 0.280,
+    "rollAngle": -0.1047,
+    "confidence": 0.98,
+    "clamped": false
+  },
+  "manualOffsets": {
+    "offsetX": 0.0,
+    "offsetY": 0.0,
+    "scaleMultiplier": 1.0,
+    "rotationOffsetRad": 0.0,
+    "opacity": 1.0
+  }
+}

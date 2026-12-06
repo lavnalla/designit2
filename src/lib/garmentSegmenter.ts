@@ -1,0 +1,254 @@
+// Runs the garment part segmentation model (sayeed99/segformer-b3-fashion,
+// exported to ONNX by tools/export_garment_model.py) directly in the
+// browser via onnxruntime-web. No server/Python process involved, so this
+// works the same on Vercel as it does locally.
+//
+// Model input:  "pixel_values", float32 [1, 3, 512, 512], ImageNet-normalized
+// Model output: "logits", float32 [1, 47, 128, 128] (47 fashion classes)
+
+import type { GarmentPart } from "../components/GarmentPartPainter";
+
+const MODEL_URL = "/models/garment-segformer/model.onnx";
+const ONNXRUNTIME_WEB_VERSION = "1.17.3";
+const INPUT_SIZE = 512;
+
+const IMAGE_MEAN = [0.485, 0.456, 0.406];
+const IMAGE_STD = [0.229, 0.224, 0.225];
+
+// Same class-id mapping as the original Python script.
+const ARM_CLASS_IDS = new Set([32]); // sleeve
+const BODY_CLASS_IDS = new Set([1, 2, 3, 4, 5, 6, 10, 11, 12, 13]); // shirt/top/sweater/cardigan/jacket/vest/coat/dress/jumpsuit/cape
+const NECK_CLASS_IDS = new Set([29, 34]); // collar, neckline
+const SHOULDER_CLASS_IDS = new Set([31]); // epaulette (only shoulder-ish class this model has)
+
+const PART_COLORS: Record<GarmentPart, [number, number, number]> = {
+  arm: [255, 0, 0],
+  body: [0, 255, 0],
+  neck: [0, 0, 255],
+  shoulders: [255, 255, 0],
+};
+
+function classifyLabelId(id: number): GarmentPart | null {
+  if (ARM_CLASS_IDS.has(id)) return "arm";
+  if (BODY_CLASS_IDS.has(id)) return "body";
+  if (NECK_CLASS_IDS.has(id)) return "neck";
+  if (SHOULDER_CLASS_IDS.has(id)) return "shoulders";
+  return null;
+}
+
+export type GarmentSegmentResult = {
+  maskDataUrl: string;
+  width: number;
+  height: number;
+  detectedParts: GarmentPart[];
+};
+
+// The model runs on the graphics card (WebGPU) where the browser has one for it: many times quicker than on
+// the processor (WebAssembly), which it falls back to otherwise
+const hasWebGpu = () => typeof navigator !== "undefined" && "gpu" in navigator;
+
+let ortModulePromise: Promise<typeof import("onnxruntime-web")> | null = null;
+let sessionPromise: Promise<import("onnxruntime-web").InferenceSession> | null = null;
+
+async function getOrt() {
+  if (!ortModulePromise) {
+    // (This version of onnxruntime-web asks the graphics card for its details with requestAdapterInfo(), which
+    // newer browsers have replaced with an info property: without it, it quietly gives up on the graphics card)
+    if (hasWebGpu()) {
+      const adapter = (globalThis as { GPUAdapter?: { prototype: Record<string, unknown> } }).GPUAdapter?.prototype;
+      if (adapter && typeof adapter.requestAdapterInfo !== "function") {
+        adapter.requestAdapterInfo = function (this: { info?: unknown }) {
+          return Promise.resolve(this.info ?? {});
+        };
+      }
+    }
+    ortModulePromise = (hasWebGpu() ? import("onnxruntime-web/webgpu") : import("onnxruntime-web")).then((ort) => {
+      // onnxruntime-web needs its .wasm runtime files; load them from the
+      // same CDN pattern already used elsewhere in this app for MediaPipe's
+      // WASM assets, rather than wiring up bundler asset copying.
+      ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ONNXRUNTIME_WEB_VERSION}/dist/`;
+      // Only real errors reported (its warnings, like "some nodes were not assigned to the preferred execution
+      // providers" when a few shape steps stay on the processor by design, come out as console errors, which
+      // Next.js's development overlay shows as if something had gone wrong)
+      ort.env.logLevel = "error";
+      return ort;
+    });
+  }
+  return ortModulePromise;
+}
+
+/** Starts loading the model (download and set-up, a few seconds the first time), so it's ready when it's
+ * first needed. */
+export function preloadFashionModel() {
+  void getSession().catch(() => {
+    sessionPromise = null;
+  });
+}
+
+async function getSession() {
+  if (!sessionPromise) {
+    sessionPromise = getOrt().then((ort) =>
+      ort.InferenceSession.create(MODEL_URL, {
+        executionProviders: hasWebGpu() ? ["webgpu", "wasm"] : ["wasm"],
+        // (3: errors only)
+        logSeverityLevel: 3,
+      })
+        .then((session) => {
+          console.info(`[Clothing model] running on the ${hasWebGpu() ? "graphics card (WebGPU)" : "processor"}`);
+          return session;
+        })
+        .catch(() => {
+          // (No adapter after all, or the model won't run on it: on the processor)
+          console.info("[Clothing model] running on the processor (no WebGPU)");
+          return ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"], logSeverityLevel: 3 });
+        }),
+    );
+  }
+  return sessionPromise;
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not load image for garment segmentation"));
+    img.src = src;
+  });
+}
+
+/** Resize the image to the model's expected input size and build a
+ * normalized, channel-planar [1,3,512,512] float32 tensor. */
+function buildInputTensor(img: CanvasImageSource, ort: typeof import("onnxruntime-web")) {
+  const canvas = document.createElement("canvas");
+  canvas.width = INPUT_SIZE;
+  canvas.height = INPUT_SIZE;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("Could not create canvas context");
+  ctx.drawImage(img, 0, 0, INPUT_SIZE, INPUT_SIZE);
+  const { data } = ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE);
+
+  const floatData = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
+  const plane = INPUT_SIZE * INPUT_SIZE;
+  for (let i = 0; i < plane; i++) {
+    const r = data[i * 4] / 255;
+    const g = data[i * 4 + 1] / 255;
+    const b = data[i * 4 + 2] / 255;
+    floatData[i] = (r - IMAGE_MEAN[0]) / IMAGE_STD[0];
+    floatData[plane + i] = (g - IMAGE_MEAN[1]) / IMAGE_STD[1];
+    floatData[2 * plane + i] = (b - IMAGE_MEAN[2]) / IMAGE_STD[2];
+  }
+
+  return new ort.Tensor("float32", floatData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+}
+
+/** The model's fashion class (0-46, 0 = none) for every pixel of the canvas: the low-resolution logits are
+ * upsampled bilinearly before picking each pixel's best class, so class edges are smooth. */
+export async function parseFashionClasses(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const [ort, session] = await Promise.all([getOrt(), getSession()]);
+  const outputs = await session.run({ pixel_values: buildInputTensor(canvas, ort) });
+  const [, numClasses, outH, outW] = outputs.logits.dims as number[];
+  const logits = outputs.logits.data as Float32Array;
+  const plane = outH * outW;
+  const { width: w, height: h } = canvas;
+  const classes = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(outH - 1, Math.max(0, ((y + 0.5) * outH) / h - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(outH - 1, y0 + 1);
+    const fy = sy - y0;
+    for (let x = 0; x < w; x++) {
+      const sx = Math.min(outW - 1, Math.max(0, ((x + 0.5) * outW) / w - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(outW - 1, x0 + 1);
+      const fx = sx - x0;
+      const i00 = y0 * outW + x0;
+      const i01 = y0 * outW + x1;
+      const i10 = y1 * outW + x0;
+      const i11 = y1 * outW + x1;
+      let best = 0;
+      let bestVal = -Infinity;
+      for (let c = 0; c < numClasses; c++) {
+        const o = c * plane;
+        const v =
+          (logits[o + i00] * (1 - fx) + logits[o + i01] * fx) * (1 - fy) +
+          (logits[o + i10] * (1 - fx) + logits[o + i11] * fx) * fy;
+        if (v > bestVal) {
+          bestVal = v;
+          best = c;
+        }
+      }
+      classes[y * w + x] = best;
+    }
+  }
+  return classes;
+}
+
+export async function detectGarmentParts(imageDataUrl: string): Promise<GarmentSegmentResult> {
+  const [ort, session, img] = await Promise.all([getOrt(), getSession(), loadImage(imageDataUrl)]);
+
+  const inputTensor = buildInputTensor(img, ort);
+  const outputs = await session.run({ pixel_values: inputTensor });
+  const logits = outputs.logits;
+  const [, numClasses, outH, outW] = logits.dims as number[];
+  const logitsData = logits.data as Float32Array;
+  const plane = outH * outW;
+
+  // Argmax across the class dimension for every low-res pixel.
+  const classMap = new Int32Array(plane);
+  for (let p = 0; p < plane; p++) {
+    let bestClass = 0;
+    let bestVal = -Infinity;
+    for (let c = 0; c < numClasses; c++) {
+      const v = logitsData[c * plane + p];
+      if (v > bestVal) {
+        bestVal = v;
+        bestClass = c;
+      }
+    }
+    classMap[p] = bestClass;
+  }
+
+  // Paint the low-res class map onto a small canvas, then let the browser's
+  // own image scaling upsample it to the original image size (approximates
+  // the bilinear upsampling the Python version did explicitly).
+  const smallCanvas = document.createElement("canvas");
+  smallCanvas.width = outW;
+  smallCanvas.height = outH;
+  const smallCtx = smallCanvas.getContext("2d");
+  if (!smallCtx) throw new Error("Could not create canvas context");
+  const smallImageData = smallCtx.createImageData(outW, outH);
+  const detectedParts = new Set<GarmentPart>();
+
+  for (let p = 0; p < plane; p++) {
+    const part = classifyLabelId(classMap[p]);
+    const idx = p * 4;
+    if (part) {
+      detectedParts.add(part);
+      const [r, g, b] = PART_COLORS[part];
+      smallImageData.data[idx] = r;
+      smallImageData.data[idx + 1] = g;
+      smallImageData.data[idx + 2] = b;
+      smallImageData.data[idx + 3] = 255;
+    } else {
+      smallImageData.data[idx + 3] = 0;
+    }
+  }
+  smallCtx.putImageData(smallImageData, 0, 0);
+
+  const width = img.naturalWidth;
+  const height = img.naturalHeight;
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const outCtx = outCanvas.getContext("2d");
+  if (!outCtx) throw new Error("Could not create canvas context");
+  outCtx.imageSmoothingEnabled = true;
+  outCtx.drawImage(smallCanvas, 0, 0, width, height);
+
+  return {
+    maskDataUrl: outCanvas.toDataURL("image/png"),
+    width,
+    height,
+    detectedParts: Array.from(detectedParts),
+  };
+}
