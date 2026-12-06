@@ -15,6 +15,8 @@
 //    their arms are painted in); their face, arms and hands go back on top.
 // 3. Shading. The garment photo's own lighting is divided out, and the person photo's lighting multiplied in.
 
+import { measureShoulderEdges } from "../cv/bodyAnchors";
+
 export type RGBAImage = { data: Uint8ClampedArray; width: number; height: number };
 export type Landmark = { x: number; y: number; visibility?: number };
 
@@ -122,6 +124,9 @@ const SHADE_MAX = 1.6;
 const MOTIF_DISTANCE = 14;
 // Pose landmarks below this visibility are treated as missing
 const MIN_VISIBILITY = 0.3;
+// A shoulder width measured from the silhouette is kept within this range of the joint-to-joint width (the
+// estimate it replaces is 1.2x), so one misread edge can't throw off everything sized from it
+const MEASURED_SHOULDER_RANGE: [number, number] = [1.05, 1.4];
 // Garment-side pose only counts when the garment photo shows this much skin and face (a flat-lay can fool
 // the pose model)
 const MIN_GARMENT_SKIN_FRACTION = 0.01;
@@ -565,6 +570,20 @@ function repairShoulders(body: Body, human: Uint8Array, w: number, h: number) {
   body.arms.left.shoulder = body.shoulders.left;
   body.arms.right.shoulder = body.shoulders.right;
   body.shoulderWidth = len(sub(body.shoulders.right, body.shoulders.left)) * 1.2;
+}
+
+// Replaces the shoulder width's estimate (1.2x the joints, from bodyFromPose) with the width measured at the
+// outside of the shoulders on the silhouette, when both edges are found; kept within MEASURED_SHOULDER_RANGE
+// of the joints. Returns a note for the report.
+function measureShoulderWidth(body: Body, human: Uint8Array, w: number, h: number): string {
+  const joints = len(sub(body.shoulders.right, body.shoulders.left));
+  const edges = measureShoulderEdges(human, w, h, body.shoulders.left, body.shoulders.right);
+  if (!edges?.left || !edges.right) return `${Math.round(body.shoulderWidth)}px (estimated: edges not found)`;
+  const measured = len(sub(edges.right, edges.left));
+  const [low, high] = MEASURED_SHOULDER_RANGE;
+  body.shoulderWidth = Math.min(joints * high, Math.max(joints * low, measured));
+  const kept = body.shoulderWidth === measured ? "" : `, kept to ${Math.round(body.shoulderWidth)}px`;
+  return `${Math.round(measured)}px measured (${(measured / joints).toFixed(2)}x the joints${kept})`;
 }
 
 // Half the width of an arm's visible forearm: across the bone (elbow to wrist) at a few points along it, how
@@ -1570,12 +1589,15 @@ export function tryOnGarment(person: PhotoParse, garment: PhotoParse): { image: 
   const body = bodyFromPose(person.pose, w, h);
   if (!body) throw new Error("No person found in the photo");
   repairShoulders(body, person.human, w, h);
+  report.notes.push(`person shoulders: ${measureShoulderWidth(body, person.human, w, h)}`);
   let garmentSkin = 0;
   for (let p = 0; p < gw * gh; p += 1) {
     const hc = garment.human[p];
     if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN) garmentSkin += 1;
   }
   const gBody = garmentSkin >= gw * gh * MIN_GARMENT_SKIN_FRACTION ? bodyFromPose(garment.pose, gw, gh) : null;
+  // (Measured the same way as the person's, so the two widths compare like for like)
+  if (gBody) report.notes.push(`garment model shoulders: ${measureShoulderWidth(gBody, garment.human, gw, gh)}`);
 
   const gParts = extractParts(garment, G, gBody, false);
   // (The neck opening is found on the torso as the garment photo shows it, before hidden areas are filled in:

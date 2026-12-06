@@ -163,16 +163,20 @@ export function detectBodyAnchors(
   const mask = personMask && personMask.length === imageWidth * imageHeight ? personMask : null;
   const waist = hipCenter && mask ? waistEdges(mask, imageWidth, imageHeight, chestCenter, hipCenter) : null;
 
-  // Shoulder edges: from each joint, outward along the shoulder line (a clamped joint is a guess, so skip)
-  const shoulderEdge = (joint: Point, sign: 1 | -1): Point | null => {
-    if (!mask || clamped) return null;
-    const start = toPixels(joint, imageWidth, imageHeight);
-    const dir = { x: (dxPx / widthPx) * sign, y: (dyPx / widthPx) * sign };
-    const edge = scanToEdge(mask, imageWidth, imageHeight, start, dir, widthPx * MAX_SHOULDER_EDGE_REACH);
-    return edge ? { x: edge.x / imageWidth, y: edge.y / imageHeight } : null;
-  };
-  const shoulderEdgeLeft = shoulderEdge(left, -1);
-  const shoulderEdgeRight = shoulderEdge(right, 1);
+  // Shoulder edges (a clamped joint is a guess, so skip)
+  const edgesPx =
+    mask && !clamped
+      ? measureShoulderEdges(
+          mask,
+          imageWidth,
+          imageHeight,
+          toPixels(left, imageWidth, imageHeight),
+          toPixels(right, imageWidth, imageHeight),
+        )
+      : null;
+  const normalize = (p: Point | null | undefined) => (p ? { x: p.x / imageWidth, y: p.y / imageHeight } : null);
+  const shoulderEdgeLeft = normalize(edgesPx?.left);
+  const shoulderEdgeRight = normalize(edgesPx?.right);
   const outerShoulderWidth =
     shoulderEdgeLeft && shoulderEdgeRight
       ? Math.hypot(
@@ -230,6 +234,32 @@ function waistEdges(
     return found ? { x: found.x / w, y: found.y / h } : null;
   };
   return { left: edge(-1), right: edge(1) };
+}
+
+/**
+ * The outside edges of the shoulders, in pixels: from each shoulder joint (pixels, image-left and
+ * image-right), outward along the shoulder line until the person mask ends. A side is null when the outline
+ * runs off the image or the edge is further out than MAX_SHOULDER_EDGE_REACH (an arm raised to the side, a
+ * bag). Shared by detectBodyAnchors and the try-on (photoTryOn.ts), so both measure shoulders the same way.
+ */
+export function measureShoulderEdges(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  jointLeft: Point,
+  jointRight: Point,
+): { left: Point | null; right: Point | null } | null {
+  if (mask.length !== w * h) return null;
+  const dx = jointRight.x - jointLeft.x;
+  const dy = jointRight.y - jointLeft.y;
+  const joints = Math.hypot(dx, dy);
+  if (joints < 1) return null;
+  const out = { x: dx / joints, y: dy / joints };
+  const reach = joints * MAX_SHOULDER_EDGE_REACH;
+  return {
+    left: scanToEdge(mask, w, h, jointLeft, { x: -out.x, y: -out.y }, reach),
+    right: scanToEdge(mask, w, h, jointRight, out, reach),
+  };
 }
 
 /**
