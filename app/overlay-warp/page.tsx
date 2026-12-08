@@ -31,7 +31,7 @@ import {
   makeSleeveWeights,
   warpLandmarkSleevePoint,
 } from "../../src/lib/shirtLandmarkFit";
-import { getLandmarkWaistWeight, liftShirtShoulders, type ShirtLengthMode } from "../../src/lib/shirtLandmarkTorso";
+import { getLandmarkWaistWeight, liftShirtShoulders } from "../../src/lib/shirtLandmarkTorso";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
 import PhotoTryOnLayer from "../../src/components/PhotoTryOnLayer";
 import BodyLandmarkOverlay from "../../src/components/BodyLandmarkOverlay";
@@ -146,7 +146,6 @@ export default function OverlayWarp() {
   //warp parameters
   const [waistOverride, setWaist] = useState<number | null>(null);
   const [waistPositionOverride, setWaistPosition] = useState<number | null>(null);
-  const [shirtLengthMode, setShirtLengthMode] = useState<ShirtLengthMode>("original");
   const [lengthWarp, setLengthWarp] = useState<LengthWarp>({ scale: 1 });
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
@@ -218,7 +217,6 @@ export default function OverlayWarp() {
     setHasSavedMask(false);
     setMeasurements(null);
     clearShirtLengthFit();
-    setShirtLengthMode("original");
     setLengthWarp({ scale: 1 });
     setPhotoLayersOverride(null);
     setMaskAnalysisError(null);
@@ -421,14 +419,7 @@ export default function OverlayWarp() {
     setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
-  const fitLandmarks = (
-    targets: ReturnType<typeof parsePersonLandmarkJson>,
-    { shouldersOnly = false, lengthMode = shirtLengthMode, keepManualAdjustments = false }: {
-      shouldersOnly?: boolean;
-      lengthMode?: ShirtLengthMode;
-      keepManualAdjustments?: boolean;
-    } = {},
-  ) => {
+  const fitLandmarks = (targets: ReturnType<typeof parsePersonLandmarkJson>, shouldersOnly = false) => {
     if (!person || !garment || isAnalyzingMask) return;
     if (targets.clamped || (targets.confidence !== null && targets.confidence < 0.3)) {
       setShoulderJsonError("These body points are cropped or low-confidence. Detect again using a clearer photo, or import reliable matching JSON.");
@@ -446,19 +437,17 @@ export default function OverlayWarp() {
     const fit = getLandmarkShirtFit(targets, { width: W, height: H }, {
       width: garment.naturalWidth, height: garment.naturalHeight,
       shoulders: shirtShoulders, rows: torsoRows, sleeves: measurements?.sleeves,
-    }, { lengthMode });
+    });
     setUseIllustratedPose(false);
-    if (!keepManualAdjustments) {
-      resetWarp();
-      applyPlacement(fit.placement);
-    }
+    resetWarp();
     setLengthWarp(fit.lengthWarp);
     setLandmarkFit(fit);
+    applyPlacement(fit.placement);
   };
 
   const autoAlign = (shouldersOnly = false) => {
     if (!person || !garment || isAnalyzingMask || isDetecting) return;
-    if (landmarks) return fitLandmarks(landmarks, { shouldersOnly });
+    if (landmarks) return fitLandmarks(landmarks, shouldersOnly);
     if (personAsset?.isDemo) {
       resetWarp();
       applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shirtShoulders));
@@ -801,19 +790,6 @@ export default function OverlayWarp() {
       <legend style={{ fontWeight: 700 }}>Placement and warp controls</legend>
       {(!person || !garment) && <p>Load both images to enable these controls.</p>}
       <h4>Placement</h4>
-       {(!personAsset?.isDemo || landmarks) && (
-         <label style={{ display: "block", margin: "6px 0" }}>
-           Shirt length{" "}
-           <select value={shirtLengthMode} disabled={isAnalyzingMask || isDetecting} onChange={(event) => {
-             const lengthMode = event.target.value === "hips" ? "hips" : "original";
-             setShirtLengthMode(lengthMode);
-             if (landmarks && landmarkFit) fitLandmarks(landmarks, { lengthMode, keepManualAdjustments: true });
-           }}>
-             <option value="original">Original length</option>
-             <option value="hips">Fit to hips</option>
-           </select>
-         </label>
-       )}
       <button
         style={buttonStyle}
         onClick={() => autoAlign()}

@@ -61,8 +61,8 @@ function warpAndPlace(point, fit, shirt = garment) {
   };
 }
 
-test("the hips length option reaches the hips while fitting the lifted shoulder edges and waist", () => {
-  const fit = getLandmarkTorsoFit(landmarks, preview, garment, { lengthMode: "hips" });
+test("the shirt reaches the hips while fitting the lifted shoulder edges and waist", () => {
+  const fit = getLandmarkTorsoFit(landmarks, preview, garment);
   assert.equal(fit.usesShoulderEdges, true);
   assert.equal(fit.usesHips, true);
   assert.equal(fit.usesWaist, true);
@@ -94,9 +94,8 @@ test("waist, hem and manual length changes leave both tilted shoulders pinned", 
     hipCenter: { x: 0.52, y: 0.48 },
     waist: { left: { x: 0.42, y: 0.43 }, right: { x: 0.58, y: 0.44 } },
   };
-  const fit = getLandmarkTorsoFit(person, preview, shirt, { lengthMode: "hips" });
-  const original = getLandmarkTorsoFit(person, preview, shirt);
-  const manual = { ...original, lengthWarp: { ...original.lengthWarp, scale: 1.15 } };
+  const fit = getLandmarkTorsoFit(person, preview, shirt);
+  const manual = { ...fit, lengthWarp: { ...fit.lengthWarp, scale: 1.15 } };
   const lift = shoulderLiftPixels(person.shoulders);
   assert.ok(fit.usesWaist && fit.usesHips);
   for (const side of ["left", "right"]) {
@@ -112,17 +111,6 @@ test("waist, hem and manual length changes leave both tilted shoulders pinned", 
     assertClose(inverse.y, shirt.shoulders[side].y);
   }
   assertClose(warpAndPlace({ x: 200, y: 360 }, fit, shirt).y, 0.52 * preview.height);
-});
-
-test("the default fit keeps the original crop-top length even with usable hips", () => {
-  const cropped = { ...garment, rows: garment.rows.filter((row) => row.y <= 185) };
-  const fit = getLandmarkTorsoFit(landmarks, preview, cropped);
-  assert.equal(fit.lengthWarp.scale, 1);
-  assert.equal(fit.usesHips, false);
-  assert.equal(fit.lengthLimited, false);
-  assert.equal(fit.usesWaist, false);
-  const shoulderY = 200 - shoulderLiftPixels(landmarks.shoulderEdges);
-  assertClose(warpAndPlace({ x: 200, y: 185 }, fit, cropped).y, shoulderY + 120 * 1.2);
 });
 
 test("the shoulder lift follows the preview scale and preserves both width and tilt", () => {
@@ -152,7 +140,7 @@ test("automatic waist shaping is gentle and keeps part of the fitted width at th
 
 test("a cropped shirt skips waist narrowing when the detected waist falls below its fitted hem", () => {
   const cropped = { ...garment, rows: garment.rows.filter((row) => row.y <= 185) };
-  const fit = getLandmarkTorsoFit(landmarks, preview, cropped, { lengthMode: "hips" });
+  const fit = getLandmarkTorsoFit(landmarks, preview, cropped);
   assert.equal(fit.usesHips, true);
   assert.equal(fit.lengthLimited, true);
   assert.equal(fit.usesWaist, false);
@@ -160,14 +148,14 @@ test("a cropped shirt skips waist narrowing when the detected waist falls below 
 });
 
 test("the shirt can reach the hips when waist data is missing", () => {
-  const fit = getLandmarkTorsoFit({ ...landmarks, waist: emptyPair }, preview, garment, { lengthMode: "hips" });
+  const fit = getLandmarkTorsoFit({ ...landmarks, waist: emptyPair }, preview, garment);
   assert.equal(fit.usesHips, true);
   assert.equal(fit.usesWaist, false);
   assertClose(warpAndPlace({ x: 200, y: 360 }, fit).y, 0.68 * preview.height);
 });
 
 test("missing garment regions and partial or clamped points fall back to the shoulder fit", () => {
-  const missingMask = getLandmarkTorsoFit(landmarks, preview, { ...garment, shoulders: null, rows: [] }, { lengthMode: "hips" });
+  const missingMask = getLandmarkTorsoFit(landmarks, preview, { ...garment, shoulders: null, rows: [] });
   assert.equal(missingMask.usesShoulderEdges, false);
   assert.equal(missingMask.usesHips, false);
   assert.equal(missingMask.usesWaist, false);
@@ -181,7 +169,7 @@ test("missing garment regions and partial or clamped points fall back to the sho
     clamped: true,
     hips: { left: landmarks.hips.left, right: null },
     waist: { left: null, right: landmarks.waist.right },
-  }, preview, garment, { lengthMode: "hips" });
+  }, preview, garment);
   assert.equal(partial.usesShoulderEdges, false);
   assert.equal(partial.usesHips, false);
   assert.equal(partial.usesWaist, false);

@@ -1,6 +1,6 @@
 import type { GarmentSleeve } from "./garmentBounds";
 import type { PersonLandmarks } from "./overlayWarp";
-import { getLandmarkTorsoFit, photoPointToGarment, type ShirtLengthOptions } from "./shirtLandmarkTorso";
+import { getLandmarkTorsoFit, photoPointToGarment } from "./shirtLandmarkTorso";
 
 type Point = { x: number; y: number };
 type ImageSize = { width: number; height: number };
@@ -47,8 +47,8 @@ function getSleeveFit(sleeve: GarmentSleeve | null | undefined, elbow: Point | n
 }
 
 /** The parsed person photo and the measured shirt are all the renderer needs to calculate a fit. */
-export function getLandmarkShirtFit(person: PersonLandmarks, preview: ImageSize, shirt: Shirt, options?: ShirtLengthOptions) {
-  const torso = getLandmarkTorsoFit(person, preview, shirt, options);
+export function getLandmarkShirtFit(person: PersonLandmarks, preview: ImageSize, shirt: Shirt) {
+  const torso = getLandmarkTorsoFit(person, preview, shirt);
   const garmentPoint = (point: Point | null) => point && photoPointToGarment(point, preview, shirt, torso.placement);
 
   return {

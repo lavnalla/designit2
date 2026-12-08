@@ -118,54 +118,26 @@ async function shirtLengthHarness() {
   return h;
 }
 
-const lengthSelect = h => h.control('select', 'Shirt length');
-const lengthValue = h => h.control('input', 'length (1.00 = original)').props.value;
-const chooseLength = (h, value) => lengthSelect(h).props.onChange({ target: { value }, currentTarget: { value } });
+test('detect and fit reaches the hips and the length slider can adjust the result', async () => {
+  const h = await shirtLengthHarness();
+  const lengthSlider = () => h.control('input', 'length (1.00 = original)');
+  assert.equal(h.control('select', 'Shirt length'), undefined);
+  assert.equal(lengthSlider().props.value, 1);
 
-async function detectShirtFit(h) {
   h.button('Detect and fit shirt').props.onClick();
+  assert.equal(h.calls.length, 1);
   h.calls[0].resolve(h.result({ hipCenter: { x: 0.5, y: 0.6 } }));
   await new Promise(setImmediate);
-}
-
-test('shirt length defaults to original and changes an applied fit without detecting again', async () => {
-  const h = await shirtLengthHarness();
-  assert.equal(lengthSelect(h).props.value, 'original');
-  assert.deepEqual(h.nodes(lengthSelect(h)).filter(node => node.type === 'option').map(option =>
-    [option.props.value, h.text(option)]), [['original', 'Original length'], ['hips', 'Fit to hips']]);
-
-  await detectShirtFit(h);
-  assert.equal(lengthValue(h), 1);
-  assert.doesNotMatch(h.text(h.render()), /Hem fitted/);
-  const fittedY = h.control('input', 'y:');
-  // The 160px shoulder line gets a 6.4px lift in the 800px-high preview.
-  assert.ok(Math.abs(fittedY.props.value - (0.45 - 6.4 / 800)) < 1e-8);
-  fittedY.props.onChange({ target: { value: '0.41' } });
-
-  chooseLength(h, 'hips');
-  assert.notEqual(lengthValue(h), 1);
-  assert.equal(h.control('input', 'y:').props.value, 0.41);
   assert.match(h.text(h.render()), /Hem fitted/);
-  chooseLength(h, 'original');
-  assert.equal(lengthValue(h), 1);
-  assert.doesNotMatch(h.text(h.render()), /Hem fitted/);
-  assert.equal(h.calls.length, 1);
-});
 
-test('detect and fit uses the hip-length preference selected before detection', async () => {
-  const h = await shirtLengthHarness();
-  chooseLength(h, 'hips');
-  assert.equal(lengthSelect(h).props.value, 'hips');
-  assert.equal(h.calls.length, 0);
-  assert.equal(lengthValue(h), 1);
+  // A 160px target shoulder span lifts the shirt by 6.4px.
+  const fittedY = h.control('input', 'y:').props.value;
+  assert.ok(Math.abs(fittedY - (0.45 - 6.4 / 800)) < 1e-8);
+  const fittedHemY = 200 - 6.4 + (650 - 200) * (160 / 200) * lengthSlider().props.value;
+  assert.ok(Math.abs(fittedHemY - 0.6 * 800) < 1e-8);
 
-  await detectShirtFit(h);
-  assert.equal(h.calls.length, 1);
-  assert.match(h.text(h.render()), /Hem fitted/);
-  assert.notEqual(lengthValue(h), 1);
-
-  h.upload('garment','replacement.png');
-  assert.equal(lengthSelect(h).props.value, 'original');
-  assert.equal(lengthValue(h), 1);
+  lengthSlider().props.onChange({ target: { value: '1.1' } });
+  assert.equal(lengthSlider().props.value, 1.1);
+  assert.equal(h.control('input', 'y:').props.value, fittedY);
   assert.equal(h.calls.length, 1);
 });

@@ -27,7 +27,7 @@ test('CV output passes directly through the JSON contract into torso and sleeve 
     shoulders:{left:{x:50,y:40},right:{x:150,y:40}},
     rows:Array.from({length:181},(_,i)=>({y:40+i,leftX:50,rightX:150,width:100,centerX:100,yPercent:i/180})),
     sleeves:{left:{shoulder:{x:50,y:40},cuff:{x:5,y:100}},right:{shoulder:{x:150,y:40},cuff:{x:195,y:100}}},
-  }, { lengthMode: 'hips' });
+  });
   assert.ok(fit.usesShoulderEdges && fit.usesHips && fit.usesWaist);
   assert.ok(fit.leftSleeve && fit.rightSleeve);
   assert.ok(Object.values(fit.placement).every(Number.isFinite));

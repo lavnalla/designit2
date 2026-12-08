@@ -11,12 +11,8 @@ type PointPair = { left: Point; right: Point };
 type ImageSize = { width: number; height: number };
 type Placement = ReturnType<typeof getShoulderAlignment>;
 type Garment = ImageSize & { shoulders?: PointPair | null; rows: readonly GarmentRowBoundary[] };
-type LengthAnchor = { y: number; shoulderLineSlope: number };
-type LengthWarp = { scale: number; anchor?: LengthAnchor };
+type LengthWarp = { scale: number; anchor?: { y: number; shoulderLineSlope: number } };
 type WaistWidthBand = { shoulderLineAtCenter: number; shoulderLineSlope: number; hemPosition: number };
-
-export type ShirtLengthMode = "original" | "hips";
-export type ShirtLengthOptions = { lengthMode?: ShirtLengthMode };
 
 const SHOULDER_LIFT = 0.04;
 const MAX_AUTOMATIC_WAIST_NARROWING = 0.27;
@@ -50,13 +46,6 @@ export function liftShirtShoulders(shoulders: PointPair, preview: ImageSize): Po
   return { left: { x: left.x, y: left.y - lift }, right: { x: right.x, y: right.y - lift } };
 }
 
-function getLengthAnchor(garment: ImageSize, shoulders: PointPair): LengthAnchor {
-  const { left, right } = shoulders;
-  const shoulderLineSlope = (right.y - left.y) / (right.x - left.x);
-  const yAtCenter = left.y + (garment.width / 2 - left.x) * shoulderLineSlope;
-  return { y: yAtCenter / garment.height, shoulderLineSlope };
-}
-
 function usableShoulderEdges(person: PersonLandmarks, preview: ImageSize): PointPair | null {
   const { left, right } = person.shoulderEdges;
   if (person.clamped || !left || !right) return null;
@@ -79,15 +68,16 @@ function getWaistFit(
   preview: ImageSize,
   garment: Garment,
   placement: Placement,
-  lengthScale: number,
-  anchor: LengthAnchor,
+  lengthWarp: LengthWarp,
+  shoulders: PointPair,
   hem: GarmentRowBoundary,
 ) {
   const left = photoPointToGarment(waist.left, preview, garment, placement);
   const right = photoPointToGarment(waist.right, preview, garment, placement);
   const center = midpoint(left, right);
-  const shoulderY = anchor.y * garment.height + (center.x - garment.width / 2) * anchor.shoulderLineSlope;
-  const originalY = shoulderY + (center.y - shoulderY) / lengthScale;
+  const shoulderLineSlope = (shoulders.right.y - shoulders.left.y) / (shoulders.right.x - shoulders.left.x);
+  const shoulderY = shoulders.left.y + (center.x - shoulders.left.x) * shoulderLineSlope;
+  const originalY = shoulderY + (center.y - shoulderY) / lengthWarp.scale;
   if (!(right.x - left.x >= 1 && originalY > shoulderY && originalY < hem.y)) return null;
 
   // Measure the actual green Body row nearest the detected waist.
@@ -98,23 +88,19 @@ function getWaistFit(
   const width = row.rightX - row.leftX;
   if (width < 1 || Math.abs(row.y - originalY) > Math.max(2, garment.height * 0.04)) return null;
 
+  const shoulderYAtCenter = shoulders.left.y + (garment.width / 2 - shoulders.left.x) * shoulderLineSlope;
   const requestedNarrowing = 1 - (right.x - left.x) / width;
   return {
     // Positive narrows and negative widens. Allow more tailoring of a wide
     // shirt, and limit widening so a loose body mask cannot balloon it.
     narrowing: Math.min(MAX_AUTOMATIC_WAIST_NARROWING, Math.max(-MAX_AUTOMATIC_WAIST_WIDENING, requestedNarrowing)),
     position: originalY / garment.height,
-    band: { shoulderLineAtCenter: anchor.y, shoulderLineSlope: anchor.shoulderLineSlope, hemPosition: hem.y / garment.height },
+    band: { shoulderLineAtCenter: shoulderYAtCenter / garment.height, shoulderLineSlope, hemPosition: hem.y / garment.height },
   };
 }
 
 /** Shoulders set placement. Hips and waist add local changes when the matching shirt regions exist. */
-export function getLandmarkTorsoFit(
-  person: PersonLandmarks,
-  preview: ImageSize,
-  garment: Garment,
-  { lengthMode = "original" }: ShirtLengthOptions = {},
-) {
+export function getLandmarkTorsoFit(person: PersonLandmarks, preview: ImageSize, garment: Garment) {
   const shirtShoulders = measuredShoulders(garment);
   const shoulderEdges = shirtShoulders && usableShoulderEdges(person, preview);
   const targetShoulders = liftShirtShoulders(shoulderEdges || person.shoulders, preview);
@@ -125,18 +111,18 @@ export function getLandmarkTorsoFit(
   const { left, right } = person.waist;
   const waist = left && right ? { left, right } : null;
   const hem = garment.rows.at(-1);
-  const lengthFit = lengthMode === "hips" && hipCenter && hem && shirtShoulders
+  const lengthFit = hipCenter && hem && shirtShoulders
     ? getShirtHemFit(
       { ...preview, shoulders: targetShoulders },
       { ...garment, shoulders: shirtShoulders, hem: { x: hem.centerX, y: hem.y } },
       hipCenter.y,
     )
     : null;
-  // A neutral length still keeps its shoulder anchor for the manual slider.
-  const anchor = shirtShoulders ? getLengthAnchor(garment, shirtShoulders) : undefined;
-  const lengthWarp: LengthWarp = anchor ? { scale: lengthFit?.lengthScale ?? 1, anchor } : { scale: 1 };
-  const waistFit = waist && anchor && hem
-    ? getWaistFit(waist, preview, garment, placement, lengthWarp.scale, anchor, hem)
+  const lengthWarp: LengthWarp = lengthFit
+    ? { scale: lengthFit.lengthScale, anchor: { y: lengthFit.lengthAnchor, shoulderLineSlope: lengthFit.lengthAnchorSlope } }
+    : { scale: 1 };
+  const waistFit = waist && shirtShoulders && hem
+    ? getWaistFit(waist, preview, garment, placement, lengthWarp, shirtShoulders, hem)
     : null;
 
   return {
