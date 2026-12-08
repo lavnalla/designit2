@@ -34,6 +34,8 @@ import {
 import { getLandmarkWaistWeight } from "../../src/lib/shirtLandmarkTorso";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
 import PhotoTryOnLayer from "../../src/components/PhotoTryOnLayer";
+import BodyLandmarkOverlay from "../../src/components/BodyLandmarkOverlay";
+import { detectPersonForFit } from "../../src/lib/personPhotoAnalysis";
 import {
   cutOutNeckOpening,
   extractGarmentVertexParts,
@@ -121,7 +123,10 @@ export default function OverlayWarp() {
   const [shoulderJson, setShoulderJson] = useState<{
     data: ReturnType<typeof parsePersonLandmarkJson>;
     name: string;
+    json: unknown;
   } | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [showBodyPoints, setShowBodyPoints] = useState(true);
   const [useIllustratedPose, setUseIllustratedPose] = useState(false);
   const [shoulderJsonError, setShoulderJsonError] = useState<string | null>(null);
   //controls whether the garment editing window is open
@@ -200,6 +205,7 @@ export default function OverlayWarp() {
   const clearShoulderJson = () => {
     shoulderJsonRequestRef.current += 1;
     setShoulderJson(null);
+    setIsDetecting(false);
     setUseIllustratedPose(false);
     setShoulderJsonError(null);
     setPhotoLayersOverride(null);
@@ -243,6 +249,7 @@ export default function OverlayWarp() {
       return;
     }
     const request = ++imageRequestsRef.current[kind];
+    if (kind === "person") clearShoulderJson();
     const url = URL.createObjectURL(file);
     objectUrlsRef.current.add(url);
     const img = new Image();
@@ -275,12 +282,15 @@ export default function OverlayWarp() {
   const loadShoulderJson = async (file: File) => {
     if (!person) return;
     const request = ++shoulderJsonRequestRef.current;
+    setIsDetecting(false);
     setShoulderJsonError(null);
 
     try {
+      if (file.size > 2 * 1024 * 1024) throw new Error("Choose a landmark JSON file smaller than 2 MB.");
       const contents = await file.text();
       if (request !== shoulderJsonRequestRef.current) return;
-      const data = parsePersonLandmarkJson(JSON.parse(contents));
+      const json: unknown = JSON.parse(contents);
+      const data = parsePersonLandmarkJson(json);
 
       // Proportional resizing preserves the points. A different crop can move
       // them, so check the aspect ratio with room for rounding to whole pixels.
@@ -291,7 +301,7 @@ export default function OverlayWarp() {
       }
 
       clearShirtLengthFit();
-      setShoulderJson({ data, name: file.name });
+      setShoulderJson({ data, name: file.name, json });
       setUseIllustratedPose(false);
     } catch (error) {
       if (request !== shoulderJsonRequestRef.current) return;
@@ -301,6 +311,42 @@ export default function OverlayWarp() {
         setShoulderJsonError(error instanceof Error ? error.message : "Could not open the landmark JSON file.");
       }
     }
+  };
+
+  const detectBody = async (fitAfterDetection = false) => {
+    if (!person || personAsset?.isDemo || isDetecting) return;
+    const request = ++shoulderJsonRequestRef.current;
+    const photoRequest = imageRequestsRef.current.person;
+    const garmentRequest = imageRequestsRef.current.garment;
+    const maskRequest = maskRequestRef.current;
+    setIsDetecting(true);
+    setShoulderJsonError(null);
+    try {
+      const result = await detectPersonForFit(person);
+      if (request !== shoulderJsonRequestRef.current || photoRequest !== imageRequestsRef.current.person) return;
+      clearShirtLengthFit();
+      setShoulderJson({ data: result.landmarks, name: "Detected from this person photo", json: result.json });
+      setUseIllustratedPose(false);
+      if (fitAfterDetection && garmentRequest === imageRequestsRef.current.garment && maskRequest === maskRequestRef.current) {
+        fitLandmarks(result.landmarks);
+      }
+    } catch (error) {
+      if (request === shoulderJsonRequestRef.current) {
+        setShoulderJsonError(error instanceof Error ? error.message : "Body detection failed. Try again or import matching JSON.");
+      }
+    } finally {
+      if (request === shoulderJsonRequestRef.current) setIsDetecting(false);
+    }
+  };
+
+  const exportLandmarks = () => {
+    if (!shoulderJson) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(shoulderJson.json, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "body-landmarks.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const loadDemo = async () => {
@@ -373,31 +419,40 @@ export default function OverlayWarp() {
     setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
-  const autoAlign = (shouldersOnly = false) => {
+  const fitLandmarks = (targets: ReturnType<typeof parsePersonLandmarkJson>, shouldersOnly = false) => {
     if (!person || !garment || isAnalyzingMask) return;
-    if (!landmarks) {
-      applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shirtShoulders));
+    if (targets.clamped || (targets.confidence !== null && targets.confidence < 0.3)) {
+      setShoulderJsonError("These body points are cropped or low-confidence. Detect again using a clearer photo, or import reliable matching JSON.");
       return;
     }
     if (shouldersOnly) {
       resetWarp();
       setUseIllustratedPose(false);
-      applyPlacement(getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, landmarks.shoulders, shirtShoulders));
+      applyPlacement(getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, targets.shoulders, shirtShoulders));
       return;
     }
 
     // The detector gives us targets on the person. The saved garment regions give us the fabric to move.
-    const fit = getLandmarkShirtFit(landmarks, { width: W, height: H }, {
+    const fit = getLandmarkShirtFit(targets, { width: W, height: H }, {
       width: garment.naturalWidth, height: garment.naturalHeight,
       shoulders: shirtShoulders, rows: torsoRows, sleeves: measurements?.sleeves,
     });
     setUseIllustratedPose(false);
-    if (hasExtraLandmarks || useIllustratedPose) {
-      resetWarp();
-      setLengthWarp(fit.lengthWarp);
-    }
+    resetWarp();
+    setLengthWarp(fit.lengthWarp);
     setLandmarkFit(fit);
     applyPlacement(fit.placement);
+  };
+
+  const autoAlign = (shouldersOnly = false) => {
+    if (!person || !garment || isAnalyzingMask || isDetecting) return;
+    if (landmarks) return fitLandmarks(landmarks, shouldersOnly);
+    if (personAsset?.isDemo) {
+      resetWarp();
+      applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shirtShoulders));
+    } else {
+      void detectBody(true);
+    }
   };
 
   const fitShirt = () => {
@@ -642,11 +697,21 @@ export default function OverlayWarp() {
   return ( //A LOT OF FRONTEND CODE BELOW, SHOULD LATER BE REMOVED
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <Link href="/studio">← Back to Studio</Link>
-      <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Overlay warp lab</h1>
-      <p style={{ margin: "12px 0" }}>Fit a top with landmark JSON or use the illustrated demo. Save the garment regions for torso and sleeve fitting.</p>
+      <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Photo try-on demo</h1>
+      <ol style={{ margin: "12px 0", paddingLeft: 24, listStyle: "decimal" }}>
+        <li>Upload a person photo with shoulders and hips visible.</li>
+        <li>Upload a garment cutout, review its painted regions, and choose Use Garment Mask.</li>
+        <li>Choose Detect and fit shirt. Check the body points and refine the sliders.</li>
+      </ol>
+      <p>Use a transparent garment PNG for a clean overlay. JSON import is optional. Detection runs in your browser; the first model load can take a minute.</p>
       <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
       <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
+      <button type="button" style={buttonStyle} disabled={!person || Boolean(personAsset?.isDemo) || isDetecting}
+        onClick={() => void detectBody()}>
+        {isDetecting ? "Detecting body landmarks…" : "Detect body landmarks"}
+      </button>
+      {isDetecting && <p role="status">Finding shoulders, hips, waist and visible arm joints. Please wait for the body models to load.</p>}
       <FilePicker
         label="Choose landmark JSON for this photo"
         accept=".json,application/json"
@@ -654,6 +719,11 @@ export default function OverlayWarp() {
         disabled={!person}
         onSelect={loadShoulderJson}
       />
+      <button type="button" style={{ ...buttonStyle, marginLeft: 8 }} disabled={!shoulderJson || isDetecting} onClick={exportLandmarks}>
+        Download landmark JSON
+      </button>
+      {landmarks && <p role="status">Body points ready. {landmarks.confidence === null ? "Confidence not supplied." : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
+        {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
       {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
       <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => load(file, "garment")} />
 
@@ -666,6 +736,9 @@ export default function OverlayWarp() {
 
       <section aria-label="Image preview" style={{ margin: "20px 0" }}>
         <h2 style={{ fontSize: 22, fontWeight: 700 }}>Preview</h2>
+        <label style={{ display: "block", margin: "8px 0" }}>
+          <input type="checkbox" checked={showBodyPoints} disabled={!landmarks} onChange={(event) => setShowBodyPoints(event.target.checked)} /> Show body landmarks
+        </label>
         <p role="status" aria-live="polite">
           Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
           {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
@@ -710,6 +783,7 @@ export default function OverlayWarp() {
         {showPhotoLayers && canShowPhotoLayers && (
           <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms" />
         )}
+        {showBodyPoints && landmarks && <BodyLandmarkOverlay landmarks={landmarks} width={W} height={H} />}
       </div>
       <fieldset disabled={!person || !garment || Boolean(rendererError)} style={{ border: 0, padding: 0, margin: "16px 0", opacity: !person || !garment || rendererError ? 0.5 : 1 }}>
       <legend style={{ fontWeight: 700 }}>Placement and warp controls</legend>
@@ -718,13 +792,13 @@ export default function OverlayWarp() {
       <button
         style={buttonStyle}
         onClick={() => autoAlign()}
-        disabled={!person || !garment || isAnalyzingMask}
+        disabled={!person || !garment || isAnalyzingMask || isDetecting}
       >
-        {hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : "Align to demo shoulders"}
+        {isDetecting ? "Detecting…" : hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : personAsset?.isDemo ? "Align to demo shoulders" : "Detect and fit shirt"}
       </button>
       {" "}
       {hasExtraLandmarks && (
-        <button style={buttonStyle} onClick={() => autoAlign(true)} disabled={!person || !garment || isAnalyzingMask}>
+        <button style={buttonStyle} onClick={() => autoAlign(true)} disabled={!person || !garment || isAnalyzingMask || isDetecting}>
           Align to shoulders only
         </button>
       )}
@@ -737,9 +811,9 @@ export default function OverlayWarp() {
           {" "}
         </>
       )}
-      <button style={buttonStyle} onClick={fitPants} disabled={!person || !garment || isAnalyzingMask}>
-        Fit Pants (test hips and ankles)
-      </button>
+      {personAsset?.isDemo && <button style={buttonStyle} onClick={fitPants} disabled={!person || !garment || isAnalyzingMask}>
+        Fit Pants (illustrated demo only)
+      </button>}
       {personAsset?.isDemo && garment && !shirtFit && !isAnalyzingMask && (
         <p>Save a garment mask that shows both shirt shoulders and the hem to enable the demo shirt fit.</p>
       )}

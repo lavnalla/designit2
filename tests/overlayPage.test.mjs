@@ -31,6 +31,8 @@ vm.runInNewContext(outputText, {
     if (id === "three") return THREE;
     if (id.endsWith("/GarmentPartPainter")) return () => null;
     if (id.endsWith("/PhotoTryOnLayer")) return () => null;
+    if (id.endsWith("/BodyLandmarkOverlay")) return () => null;
+    if (id.endsWith("/personPhotoAnalysis")) return { detectPersonForFit: () => { throw new Error("Detection must be triggered by the user"); } };
     if (id.endsWith("/overlayWarp")) return require("../src/lib/overlayWarp.ts");
     if (id.endsWith("/garmentBounds")) return require("../src/lib/garmentBounds.ts");
     if (id.endsWith("/shirtLandmarkFit")) return require("../src/lib/shirtLandmarkFit.ts");
@@ -46,6 +48,8 @@ test("unloaded images show setup instructions rather than failed measurements", 
   assert.match(html, /Garment: not loaded/);
   assert.match(html, /Load a garment first/);
   assert.match(html, /Choose landmark JSON for this photo/);
+  assert.match(html, /Detect body landmarks/);
+  assert.match(html, /Detect and fit shirt/);
   assert.doesNotMatch(html, /profile points:|opening not detected|shoulder points not detected/);
 });
 

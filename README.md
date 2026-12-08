@@ -1,5 +1,8 @@
 # DesignIt team development baseline
 
+The combined CV and Three.js photo try-on demo is at **http://localhost:3000/overlay-warp**.
+See [TRYON_DEMO.md](docs/TRYON_DEMO.md) for setup, the demo workflow, validation, and limitations.
+
 This repository starts from [lavnalla/designit2](https://github.com/lavnalla/designit2) and adds the supplied standalone Three.js warp experiment and garment-mask geometry helpers. Original source history and attribution are retained.
 
 ## Local quick start
@@ -27,7 +30,7 @@ Open **http://localhost:3000/overlay-warp** for the experiment or **http://local
 
 ## Scope of the experiment
 
-The standalone warp lab uses a textured 20-by-20 Three.js plane and fixed demo body points. **Align to demo shoulders** can use garment shoulder points from a saved mask. The mask also helps keep waist, hem, and shoulder adjustments in the intended regions. **Fit Pants** uses the saved measurements or the visible edges of a transparent cutout, and the length slider moves the cuffs around the waistband. The waist position sets the height of the dress waist and moves the start of the hem flare below it.
+The photo try-on page uses a textured 20-by-20 Three.js plane. **Detect and fit shirt** measures a real person's body anchors and passes them into the shoulder, torso and sleeve fitter. JSON import/export is optional. A saved garment mask supplies the fabric regions and garment anchors. Original-shirt cleanup and crossed-arm layering share the person analysis. The illustrated demo retains its fixed targets, including an illustration-only pants fitting experiment. See the demo guide for the full workflow and current limits.
 
 Use **Load illustrated demo pair** to inspect the mesh without uploading photos. Local uploads accept PNG, JPEG, and WebP files up to 20 MB each. A transparent garment PNG gives the cleanest overlay.
 

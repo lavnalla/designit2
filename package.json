@@ -7,10 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:overlay": "node --test tests/garmentBounds.test.mjs tests/overlayWarp.test.mjs tests/overlayPage.test.mjs tests/shirtLandmarkFit.test.mjs tests/shirtLandmarkTorso.test.mjs",
-    "lint:overlay": "eslint app/overlay-warp/page.tsx src/lib/garmentBounds.ts src/lib/overlayWarp.ts src/lib/shirtLandmarkFit.ts src/lib/shirtLandmarkTorso.ts",
+    "test:overlay": "node --import ./tests/register-typescript.mjs --test tests/garmentBounds.test.mjs tests/overlayWarp.test.mjs tests/overlayPage.test.mjs tests/shirtLandmarkFit.test.mjs tests/shirtLandmarkTorso.test.mjs tests/bodyFitInput.test.mjs tests/personPhotoAnalysis.test.mjs tests/photoParsing.test.mjs tests/overlayIntegration.test.mjs",
+    "lint:overlay": "eslint app/overlay-warp/page.tsx src/lib/garmentBounds.ts src/lib/overlayWarp.ts src/lib/shirtLandmarkFit.ts src/lib/shirtLandmarkTorso.ts src/cv/*.ts src/lib/bodyFitInput.ts src/lib/personPhotoAnalysis.ts src/lib/photoTryOnParsing.ts src/components/BodyLandmarkOverlay.tsx src/components/PhotoTryOnLayer.tsx",
     "typecheck:overlay": "tsc --project tsconfig.overlay.json",
-    "check:overlay": "npm run test:overlay && npm run lint:overlay && npm run typecheck:overlay"
+    "check:overlay": "npm run test:overlay && npm run lint:overlay && npm run typecheck:overlay",
+    "test:cv": "node --import ./tests/register-typescript.mjs --test tests/bodyFitInput.test.mjs tests/personPhotoAnalysis.test.mjs tests/photoParsing.test.mjs"
   },
   "dependencies": {
     "@imgly/background-removal": "^1.4.3",

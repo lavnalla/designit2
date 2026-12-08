@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { RGBAImage } from "../lib/photoTryOn";
+import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 
 type LayerKind = "arms" | "shirtCleanup";
-type PersonAnalysis = ReturnType<typeof import("../lib/photoTryOnParsing").parsePersonPhoto>;
 
 const layerDetails = {
   arms: {
@@ -23,9 +23,6 @@ const layerDetails = {
   },
 };
 
-// Both layers use the same person pixels and pose. Only shirt cleanup needs clothing labels.
-const photoSources = new WeakMap<HTMLImageElement, { canvas: HTMLCanvasElement; person: PersonAnalysis }>();
-
 // Keep successful layers available when the same photo is shown again.
 const photoLayers = {
   arms: new WeakMap<HTMLImageElement, Promise<RGBAImage | null>>(),
@@ -42,16 +39,7 @@ async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind) {
       import("../lib/photoTryOnParsing"),
       import("../lib/photoTryOn"),
     ]);
-    let source = photoSources.get(photo);
-    if (!source) {
-      const canvas = parser.toParseCanvas(photo);
-      const person = parser.parsePersonPhoto(canvas).catch((error) => {
-        photoSources.delete(photo);
-        throw error;
-      });
-      source = { canvas, person };
-      photoSources.set(photo, source);
-    }
+    const source = await getPersonPhotoSource(photo);
     if (kind === "shirtCleanup") {
       const person = await parser.parsePhoto(source.canvas, source.person);
       return photoTryOn.cleanOriginalShirt(person);

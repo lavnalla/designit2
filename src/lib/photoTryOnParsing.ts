@@ -20,7 +20,32 @@ type HumanReply = {
 
 let worker: Worker | null = null;
 let nextId = 0;
-const pending = new Map<number, { resolve: (r: HumanReply) => void; reject: (e: Error) => void }>();
+const pending = new Map<number, { resolve: (r: HumanReply) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+const PARSE_TIMEOUT_MS = 120_000;
+
+function stopWorker(error: Error) {
+  worker?.terminate();
+  worker = null;
+  for (const request of pending.values()) {
+    clearTimeout(request.timer);
+    request.reject(error);
+  }
+  pending.clear();
+}
+
+function requestHuman(image: ImageData, faceOnly = false): Promise<HumanReply> {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => stopWorker(new Error("Body detection timed out. Try a smaller photo, reload the page, or import landmark JSON.")), PARSE_TIMEOUT_MS);
+    pending.set(id, { resolve, reject, timer });
+    try {
+      const data = new Uint8ClampedArray(image.data);
+      getWorker().postMessage({ id, data, width: image.width, height: image.height, faceOnly }, [data.buffer]);
+    } catch (error) {
+      stopWorker(error instanceof Error ? error : new Error("Could not start body detection."));
+    }
+  });
+}
 
 // The parsing worker, started once and kept (it keeps its models loaded between photos)
 function getWorker(): Worker {
@@ -29,41 +54,31 @@ function getWorker(): Worker {
     worker.onmessage = (e: MessageEvent<HumanReply>) => {
       const request = pending.get(e.data.id);
       if (!request) return;
+      clearTimeout(request.timer);
       pending.delete(e.data.id);
       if (e.data.error) request.reject(new Error(e.data.error));
       else request.resolve(e.data);
     };
     worker.onerror = (e) => {
       // A worker that failed to start can't answer: fail everything waiting, and start afresh next time
-      for (const request of pending.values()) request.reject(new Error(e.message || "Photo parsing failed"));
-      pending.clear();
-      worker?.terminate();
-      worker = null;
+      stopWorker(new Error(e.message || "Photo parsing failed"));
     };
+    worker.onmessageerror = () => stopWorker(new Error("Could not read the body detection result. Try again."));
   }
   return worker;
 }
 
 /** How much of a picture is face and how much other skin (0-1 each), from one quick look by the body parser:
  * whether there's a person in it. */
-export function skinSharesOf(image: ImageData): Promise<{ face: number; skin: number }> {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve: (r) => resolve({ face: r.faceShare ?? 0, skin: r.skinShare ?? 0 }), reject });
-    const data = new Uint8ClampedArray(image.data);
-    getWorker().postMessage({ id, data, width: image.width, height: image.height, faceOnly: true }, [data.buffer]);
-  });
+export async function skinSharesOf(image: ImageData): Promise<{ face: number; skin: number }> {
+  const reply = await requestHuman(image, true);
+  return { face: reply.faceShare ?? 0, skin: reply.skinShare ?? 0 };
 }
 
 function parseHumanAndPose(image: ImageData): Promise<{ human: Uint8Array; pose: Landmark[] | null }> {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, {
-      resolve: (r) => resolve({ human: r.human!, pose: r.pose ?? null }),
-      reject,
-    });
-    const data = new Uint8ClampedArray(image.data);
-    getWorker().postMessage({ id, data, width: image.width, height: image.height }, [data.buffer]);
+  return requestHuman(image).then((reply) => {
+    if (!reply.human || reply.human.length !== image.width * image.height) throw new Error("Body detection returned an invalid mask.");
+    return { human: reply.human, pose: reply.pose ?? null };
   });
 }
 
