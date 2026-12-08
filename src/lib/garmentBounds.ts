@@ -335,8 +335,13 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
   for (let index = 0; index < pixels.length; index++) {
     const source = sourcePixel(index);
     const part = closestGarmentPart(mask.data, source);
-    if (part === "neck") pixels[index] = COLLAR;
-    if (part === "body" || neckOpeningOpacity(mask.data, source) >= MIN_ALPHA) pixels[index] = INSIDE_COLOR;
+    // Scaling the detector mask mixes the blue collar with its green neighbor.
+    // Keep the blue side of that transition attached to the rim for this cutout.
+    const blue = mask.data[source + 2];
+    const blendedCollar = mask.data[source + 3] >= MIN_ALPHA &&
+      blue >= 128 && blue > mask.data[source + 1] && mask.data[source] <= 32;
+    if (part === "neck" || blendedCollar) pixels[index] = COLLAR;
+    else if (part === "body" || neckOpeningOpacity(mask.data, source) >= MIN_ALPHA) pixels[index] = INSIDE_COLOR;
   }
 
   const queue = new Uint32Array(pixels.length);
@@ -370,7 +375,7 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
     let minY = height;
     let maxX = 0;
     let maxY = 0;
-    const interior: number[] = [];
+    let interiorCount = 0;
     for (let i = 0; i < count; i++) {
       const pixel = queue[i];
       if (!(pixels[pixel] & INSIDE_COLOR)) continue;
@@ -380,7 +385,7 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
       minY = Math.min(minY, y);
       maxX = Math.max(maxX, x);
       maxY = Math.max(maxY, y);
-      interior.push(sourcePixel(pixel));
+      interiorCount += 1;
     }
 
     // A small green island near the top center can be skin painted as fabric.
@@ -389,8 +394,8 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
     const openingHeight = maxY - minY + 1;
     const center = left + (minX + maxX) / 2;
     const bodyCenter = (body.minX + body.maxX) / 2;
-    if (interior.length < Math.max(9, count * 0.85, openingWidth * openingHeight * 0.55) ||
-        interior.length > body.pixelCount * 0.18 ||
+    if (interiorCount < Math.max(9, count * 0.85, openingWidth * openingHeight * 0.55) ||
+        interiorCount > body.pixelCount * 0.18 ||
         openingWidth < 3 || openingHeight < 3 || openingWidth > body.width * 0.65 ||
         openingHeight > body.height * 0.3 || top + maxY > body.minY + body.height * 0.45 ||
         Math.abs(center - bodyCenter) > body.width * 0.18) continue;
@@ -411,7 +416,9 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
         backCollar.push(sourcePixel(y * width + x));
       }
     }
-    opening = { interior, backCollar };
+    // The enclosed region also contains mixed pixels at the edge of the opening.
+    // Clear those with the interior so they cannot leave a strip of old fabric.
+    opening = { interior: Array.from(queue.subarray(0, count), sourcePixel), backCollar };
   }
   return opening;
 }

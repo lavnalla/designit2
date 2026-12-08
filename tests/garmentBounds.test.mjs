@@ -280,6 +280,30 @@ test("neck opening clears the island and back collar while keeping the front rim
   }
 });
 
+test("blended collar pixels close the neckline loop and preserve the front rim", () => {
+  const image = fixtures.get(fixture(20, 24, ({ rect }) => rect(0, 0, 19, 23, [5, 10, 15, 255])));
+  const key = fixture(20, 24, ({ rect, pixel }) => {
+    rect(7, 2, 12, 8, [0, 0, 255, 255]);
+    rect(8, 4, 11, 7, [0, 255, 0, 255]);
+    rect(3, 9, 16, 21, [0, 255, 0, 255]);
+    // The auto mask can blend blue collar with green enough to lose its general garment label.
+    const blendedCollar = [0, 110, 145, 255];
+    pixel(10, 2, blendedCollar);
+    pixel(10, 3, blendedCollar);
+    pixel(9, 8, blendedCollar);
+    pixel(10, 4, [0, 143, 112, 255]); // Mixed color just inside the back rim.
+  });
+  const { data } = fixtures.get(key);
+  assert.ok(cutOutNeckOpening(image, { width: 20, height: 24, data }));
+  assert.equal(canvasWrites.length, 1);
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 20; x++) {
+      const openingOrBackCollar = x >= 8 && x <= 11 && y >= 2 && y <= 7;
+      assert.equal(canvasWrites[0][(y * 20 + x) * 4 + 3], openingOrBackCollar ? 0 : 255, `opacity at ${x}, ${y}`);
+    }
+  }
+});
+
 test("an open collar or an absent collar does not create an automatic opening", () => {
   const image = fixtures.get(fixture(20, 24, ({ rect }) => rect(0, 0, 19, 23, [5, 10, 15, 255])));
   const open = fixture(20, 24, ({ rect, pixel }) => {
