@@ -142,6 +142,57 @@ test("torso-only arm layer leaves a hanging forearm and hand under the new sleev
   assert.equal(getVisibleArmLayer(person, { torsoOnly: true, preserveCrossedArmEdges: true }), null);
 });
 
+test("a fitted long sleeve covers its crossed forearm up to the wrist and leaves both hands visible", () => {
+  const width = 100;
+  const height = 100;
+  const image = { data: new Uint8ClampedArray(width * height * 4), width, height };
+  const human = new Uint8Array(width * height);
+  const pose = Array.from({ length: 33 }, () => ({ x: 0, y: 0, visibility: 0 }));
+  // Image-left is determined at the shoulder. Each hand is on the opposite side.
+  pose[11] = { x: 0.72, y: 0.26, visibility: 1 };
+  pose[13] = { x: 0.81, y: 0.66, visibility: 1 };
+  pose[15] = { x: 0.31, y: 0.61, visibility: 1 };
+  pose[19] = { x: 0.25, y: 0.61, visibility: 1 };
+  pose[12] = { x: 0.28, y: 0.26, visibility: 1 };
+  pose[14] = { x: 0.20, y: 0.54, visibility: 1 };
+  pose[16] = { x: 0.68, y: 0.51, visibility: 1 };
+  pose[20] = { x: 0.74, y: 0.51, visibility: 1 };
+
+  const skinAt = (x, y) => {
+    const pixel = y * width + x;
+    human[pixel] = HUMAN_BODY_SKIN;
+    image.data.set([160, 110, 80, 255], pixel * 4);
+    return pixel * 4 + 3;
+  };
+  const leftForearm = skinAt(42, 53);
+  const leftBeforeWrist = skinAt(65, 51);
+  const leftHand = skinAt(74, 51);
+  const rightForearm = skinAt(57, 64);
+  const rightBeforeWrist = skinAt(34, 61);
+  const rightHand = skinAt(25, 61);
+  const person = { image, human, pose };
+  const options = { torsoOnly: true, preserveCrossedArmEdges: true };
+
+  const bare = getVisibleArmLayer(person, options);
+  assert.ok([leftForearm, leftBeforeWrist, leftHand, rightForearm, rightBeforeWrist, rightHand]
+    .every((pixel) => bare?.data[pixel] > 0));
+
+  const leftCovered = getVisibleArmLayer(person, { ...options, coveredSleeves: { left: true } });
+  assert.ok(leftCovered);
+  assert.equal(leftCovered.data[leftForearm], 0);
+  assert.equal(leftCovered.data[leftBeforeWrist], 0);
+  assert.ok(leftCovered.data[leftHand] > 0);
+  for (const pixel of [rightForearm, rightBeforeWrist, rightHand]) {
+    assert.equal(leftCovered.data[pixel], bare.data[pixel]);
+  }
+
+  const bothCovered = getVisibleArmLayer(person, { ...options, coveredSleeves: { left: true, right: true } });
+  assert.ok(bothCovered);
+  assert.ok([leftHand, rightHand].every((pixel) => bothCovered.data[pixel] > 0));
+  assert.ok([leftForearm, leftBeforeWrist, rightForearm, rightBeforeWrist]
+    .every((pixel) => bothCovered.data[pixel] === 0));
+});
+
 test("shirt cleanup fills the old shirt and sleeves while preserving the rest of the photo", () => {
   const width = 100;
   const height = 120;

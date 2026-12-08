@@ -350,6 +350,8 @@ function pushPullFill(values: Float32Array, known: Float32Array, w: number, h: n
 
 type Arm = { shoulder: Vec; elbow: Vec | null; wrist: Vec | null };
 type Leg = { hip: Vec; knee: Vec | null; ankle: Vec | null };
+export type CoveredSleeves = { left?: boolean; right?: boolean };
+type ArmSide = keyof CoveredSleeves;
 
 // The pose in pixels, sides named by image position (both photos face the camera, so image-left matches
 // image-left)
@@ -358,7 +360,7 @@ type Body = {
   hips: { left: Vec; right: Vec } | null;
   arms: { left: Arm; right: Arm };
   legs: { left: Leg; right: Leg } | null;
-  hands: Vec[];
+  hands: (Vec & { side: ArmSide })[];
   // The middle of the mouth (else the nose), for finding the neck
   mouth: Vec | null;
   // Shoulder width at the outside of the shoulders, and the direction down the body
@@ -386,10 +388,11 @@ function bodyFromPose(pose: Landmark[] | null, w: number, h: number): Body | nul
   const hips = hipPair.left && hipPair.right ? { left: hipPair.left, right: hipPair.right } : null;
   const shoulderMid = mid(shoulders.left, shoulders.right);
   const down = hips ? unit(sub(mid(hips.left, hips.right), shoulderMid)) : { x: 0, y: 1 };
-  const hands: Vec[] = [];
-  for (const i of [15, 16, 17, 18, 19, 20, 21, 22]) {
-    const v = at(i);
-    if (v) hands.push(v);
+  const hands: Body["hands"] = [];
+  for (const personLeft of [15, 17, 19, 21]) {
+    const pair = side(personLeft, personLeft + 1);
+    if (pair.left) hands.push({ ...pair.left, side: "left" });
+    if (pair.right) hands.push({ ...pair.right, side: "right" });
   }
   return {
     shoulders,
@@ -692,7 +695,11 @@ function softenArmEdges(data: Uint8ClampedArray, width: number, height: number) 
 /** Original photo pixels to draw over a garment where bare forearms and hands are visible. */
 export function getVisibleArmLayer(
   person: Pick<PhotoParse, "image" | "human" | "pose">,
-  { torsoOnly = false, preserveCrossedArmEdges = false } = {},
+  { torsoOnly = false, preserveCrossedArmEdges = false, coveredSleeves }: {
+    torsoOnly?: boolean;
+    preserveCrossedArmEdges?: boolean;
+    coveredSleeves?: CoveredSleeves;
+  } = {},
 ): RGBAImage | null {
   const { image, human, pose } = person;
   const { width, height, data } = image;
@@ -705,7 +712,9 @@ export function getVisibleArmLayer(
   const torso = torsoOnly ? bodyTorsoZone(body) : null;
   const keepArmEdges = torsoOnly && preserveCrossedArmEdges;
   const acrossTorso = { x: body.down.y, y: -body.down.x };
-  const forearms = Object.values(body.arms).flatMap((arm) => {
+  const sides: ArmSide[] = ["left", "right"];
+  const forearms = sides.flatMap((side) => {
+    const arm = body.arms[side];
     const { shoulder, elbow, wrist } = arm;
     if (!elbow || !wrist) return [];
     const direction = sub(wrist, elbow);
@@ -715,21 +724,26 @@ export function getVisibleArmLayer(
       ?? Math.max(1, body.shoulderWidth * 0.08);
     if (torso) {
       // A hanging arm can skim the sides of the torso. Require a bend inward before layering it.
-      const inward = dot(direction, acrossTorso) * (arm === body.arms.left ? 1 : -1);
+      const inward = dot(direction, acrossTorso) * (side === "left" ? 1 : -1);
       const alongTorso = Math.abs(dot(direction, body.down));
       if (inward < Math.max(radius, alongTorso / 2)) return [];
       // Check whether the forearm crosses the torso without using the torso outline to crop it.
       if (keepArmEdges && ![elbow, mid(elbow, wrist), wrist].some(torso.contains)) return [];
     }
     const elbowMargin = keepArmEdges ? radius * 0.35 : 0;
-    return [{ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow: elbowMargin * length }];
+    return [{ side, shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow: elbowMargin * length }];
   });
 
   const handRadius = body.shoulderWidth * 0.12;
   const hands = torso
     ? body.hands.filter((hand) => forearms.some(({ wrist }) => len(sub(hand, wrist)) <= handRadius * 2))
     : body.hands;
-  if (!forearms.length && !hands.length) return null;
+  const visibleForearms = forearms.filter(({ side }) => !coveredSleeves?.[side]);
+  const handZones = hands.map((hand) => ({
+    hand,
+    cuff: coveredSleeves?.[hand.side] ? forearms.find(({ side }) => side === hand.side) : undefined,
+  }));
+  if (!visibleForearms.length && !handZones.length) return null;
 
   const layer = new Uint8ClampedArray(data.length);
   let hasVisibleSkin = false;
@@ -738,8 +752,11 @@ export function getVisibleArmLayer(
     if (human[pixel] !== HUMAN_BODY_SKIN || data[offset + 3] === 0) continue;
     const point = { x: pixel % width, y: Math.floor(pixel / width) };
     if (torso && !keepArmEdges && !torso.contains(point)) continue;
-    const onArm = hands.some((hand) => len(sub(point, hand)) <= handRadius) ||
-      forearms.some(({ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow }) => {
+    // A fitted long sleeve ends at the wrist. Keep the hand beyond that line
+    // without letting its round mask put the old forearm back over the cuff.
+    const onArm = handZones.some(({ hand, cuff }) => len(sub(point, hand)) <= handRadius &&
+      (!cuff || dot(sub(point, cuff.wrist), cuff.direction) >= 0)) ||
+      visibleForearms.some(({ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow }) => {
         // Keep a small round edge at a crossed elbow while excluding the rest of the upper arm.
         if (dot(sub(point, elbow), direction) < -beforeElbow) return false;
         const distance = segmentDistance(point, elbow, wrist);

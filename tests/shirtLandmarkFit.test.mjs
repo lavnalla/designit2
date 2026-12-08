@@ -13,8 +13,10 @@ const hook = registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { getLandmarkShirtFit, getSleeveRegionWeight, getSleeveSpreadX, keepWarpTrianglesOpen, makeSleeveWeights, warpLandmarkSleevePoint, warpSleeveMesh } =
-  await import("../src/lib/shirtLandmarkFit.ts");
+const {
+  getLandmarkShirtFit, getSleeveRegionWeight, getSleeveSpreadX, keepWarpTrianglesOpen,
+  makeSleeveWeights, warpLandmarkSleevePoint, warpSeparateSleeveMesh, warpSleeveMesh,
+} = await import("../src/lib/shirtLandmarkFit.ts");
 hook.deregister();
 
 const image = { width: 100, height: 100 };
@@ -42,6 +44,11 @@ const bentArms = readLandmarks({
 
 function assertPoint(actual, expected, tolerance = 1e-8) {
   assert.ok(Math.hypot(actual.x - expected.x, actual.y - expected.y) < tolerance, `Expected ${JSON.stringify(actual)} near ${JSON.stringify(expected)}`);
+}
+
+function signedArea(vertices, a, b, c) {
+  return (vertices[b * 3] - vertices[a * 3]) * (vertices[c * 3 + 1] - vertices[a * 3 + 1]) -
+    (vertices[b * 3 + 1] - vertices[a * 3 + 1]) * (vertices[c * 3] - vertices[a * 3]);
 }
 
 test("short sleeves follow their own arms while leaving the shoulder seams fixed", () => {
@@ -122,16 +129,82 @@ test("opening a mid-sleeve fold preserves the independently fitted cuff", () => 
   };
   const proposed = warpSleeveMesh(original, original, image, leftSleeve, options);
   const fitted = warpSleeveMesh(original, original, image, leftSleeve, { ...options, triangles: [0, 1, 2, 3, 4, 5] });
-  const signedArea = (vertices, a, b, c) => (
-    (vertices[b * 3] - vertices[a * 3]) * (vertices[c * 3 + 1] - vertices[a * 3 + 1]) -
-    (vertices[b * 3 + 1] - vertices[a * 3 + 1]) * (vertices[c * 3] - vertices[a * 3])
-  );
   const baseArea = signedArea(original, 0, 1, 2);
   assert.ok(signedArea(proposed, 0, 1, 2) / baseArea < 0);
   assert.ok(signedArea(fitted, 0, 1, 2) / baseArea >= 0.15);
   assert.ok(signedArea(fitted, 3, 4, 5) / signedArea(original, 3, 4, 5) >= 0.15);
   assert.deepEqual(fitted.slice(3, 6), original.slice(3, 6)); // Body edge stays in place.
   assert.deepEqual(fitted.slice(9, 12), proposed.slice(9, 12)); // Cuff stays on the wrist.
+});
+
+const bothLong = {
+  ...longSleeveShirt,
+  sleeves: {
+    ...longSleeveShirt.sleeves,
+    right: { shoulder: shoulders.right, cuff: { x: 90, y: 75 } },
+  },
+};
+
+test("independent sleeves are selected for close or crossed wrists on either image side", () => {
+  for (const [leftX, rightX, expected] of [[0.25, 0.75, false], [0.27, 0.73, true], [0.6, 0.4, true]]) {
+    const person = readLandmarks({ wristLeft: { x: leftX, y: 0.72 }, wristRight: { x: rightX, y: 0.72 } });
+    const fit = getLandmarkShirtFit(person, image, bothLong);
+    assert.equal(fit.leftSleeve.overlapsTorso, expected);
+    assert.equal(fit.rightSleeve.overlapsTorso, expected);
+  }
+});
+
+test("an untracked sleeve is hidden only when the visible opposite arm crosses the torso", () => {
+  const leftElbow = { x: 0.23, y: 0.6 };
+  const crossed = { elbowLeft: leftElbow, wristLeft: { x: 0.6, y: 0.62 } };
+  const fit = (anchors) => getLandmarkShirtFit(readLandmarks(anchors), image, bothLong).hiddenSleeves;
+  assert.deepEqual(fit(crossed), { left: false, right: true });
+  assert.deepEqual(fit({ ...crossed, elbowRight: { x: 0.73, y: 0.62 } }), { left: false, right: false });
+  assert.deepEqual(fit({ elbowLeft: leftElbow, wristLeft: { x: 0.29, y: 0.75 } }), { left: false, right: false });
+});
+
+test("an independent sleeve turns across the torso while holding the seam and reaching the wrist", () => {
+  const shoulder = { x: 30, y: 22 };
+  const cuff = { x: 6, y: 95 };
+  const crossSleeveShirt = {
+    ...shirt,
+    shoulders: { left: shoulder, right: { x: 70, y: 22 } },
+    sleeves: { left: { shoulder, cuff }, right: null },
+  };
+  const person = readLandmarks({
+    // Account for the fitter lifting the detected shoulders by 1.6 pixels.
+    shoulderLeft: { x: 0.3, y: 0.236 }, shoulderRight: { x: 0.7, y: 0.236 },
+    elbowLeft: { x: 0.2, y: 0.6 }, wristLeft: { x: 0.6, y: 0.62 },
+  });
+  const { leftSleeve } = getLandmarkShirtFit(person, image, crossSleeveShirt);
+  assert.equal(leftSleeve.overlapsTorso, true);
+
+  // Build a strip with three vertices across the fabric at each row.
+  const across = { x: -Math.sin(leftSleeve.originalAngle), y: Math.cos(leftSleeve.originalAngle) };
+  const rows = [0, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 1, 1.07];
+  const points = rows.flatMap((progress) => [-12, 0, 12].map((distance) => ({
+    x: shoulder.x + (cuff.x - shoulder.x) * progress + across.x * distance,
+    y: shoulder.y + (cuff.y - shoulder.y) * progress + across.y * distance,
+  })));
+  points.push({ x: 50, y: 55 }); // The torso has no triangles in the sleeve rig.
+  const original = new Float32Array(points.flatMap(({ x, y }) => [x / 100 - 0.5, 0.5 - y / 100, 0]));
+  const triangles = [];
+  for (let row = 0; row < rows.length - 1; row++) {
+    for (let column = 0; column < 2; column++) {
+      const topLeft = row * 3 + column;
+      triangles.push(topLeft, topLeft + 1, topLeft + 3, topLeft + 1, topLeft + 4, topLeft + 3);
+    }
+  }
+  const fitted = warpSeparateSleeveMesh(original, original, image, leftSleeve, { triangles, strength: 1, spread: 0.75 });
+  const pointAt = (index) => ({ x: (fitted[index * 3] + 0.5) * 100, y: (0.5 - fitted[index * 3 + 1]) * 100 });
+
+  assertPoint(pointAt(1), shoulder, 1e-4);
+  assertPoint(pointAt(rows.indexOf(1) * 3 + 1), { x: 60, y: 62 }, 1e-4);
+  assert.deepEqual(fitted.slice(-3), original.slice(-3));
+  for (let index = 0; index < triangles.length; index += 3) {
+    const [a, b, c] = triangles.slice(index, index + 3);
+    assert.ok(signedArea(fitted, a, b, c) / signedArea(original, a, b, c) >= 0.15);
+  }
 });
 
 test("a visible wrist can guide its sleeve when the other arm is missing", () => {

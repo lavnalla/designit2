@@ -27,6 +27,7 @@ import {
   getLandmarkShirtFit,
   keepWarpTrianglesOpen,
   makeSleeveWeights,
+  warpSeparateSleeveMesh,
   warpSleeveMesh,
 } from "../../src/lib/shirtLandmarkFit";
 import { getLandmarkWaistWeight, liftShirtShoulders } from "../../src/lib/shirtLandmarkTorso";
@@ -41,6 +42,7 @@ import {
   getVisibleGarmentTriangles,
   measureGarmentCutout,
   measureGarmentMask,
+  splitSleeveTextures,
   type GarmentMeasurements,
 } from "../../src/lib/garmentBounds";
 
@@ -50,8 +52,12 @@ const buttonStyle: CSSProperties = {
 };
 const DEFAULT_SLEEVE_STRENGTH = 0.65;
 const DEFAULT_SLEEVE_SPREAD = 0.75;
+const SLEEVE_SIDES = ["left", "right"] as const;
 
 type Placement = ReturnType<typeof getDemoAlignment>;
+type SleeveSide = (typeof SLEEVE_SIDES)[number];
+type GarmentMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+type SeparateSleeve = { mesh: GarmentMesh; triangles: number[] };
 type LoadedImage = { image: HTMLImageElement; name: string };
 type LoadedPerson = LoadedImage & { isDemo?: boolean };
 type LoadedGarment = LoadedImage & { request: number };
@@ -105,7 +111,8 @@ function FilePicker({ label, accept, loadedName, disabled, onSelect }: {
 export default function OverlayWarp() {
   //references to HTML elements and Three.js objects
   const mountRef = useRef<HTMLDivElement>(null);
-  const meshRef = useRef<THREE.Mesh | null>(null);
+  const meshRef = useRef<GarmentMesh | null>(null);
+  const separateSleevesRef = useRef<Partial<Record<SleeveSide, SeparateSleeve>>>({});
   //store the original, unwarped grid points so we can warp them again when the sliders change
   const originalRef = useRef<Float32Array | null>(null); //the grid's original, unwarped points
   const visibleTrianglesRef = useRef(new WeakMap<THREE.PlaneGeometry, number[]>());
@@ -154,6 +161,11 @@ export default function OverlayWarp() {
   const [landmarkFit, setLandmarkFit] = useState<ReturnType<typeof getLandmarkShirtFit> | null>(null);
   const followsWrist = landmarkFit?.leftSleeve?.followsWrist || landmarkFit?.rightSleeve?.followsWrist;
   const sleeveStrength = sleeveStrengthOverride ?? (followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH);
+  const separateLeftSleeve = Boolean(landmarkFit?.leftSleeve?.overlapsTorso);
+  const separateRightSleeve = Boolean(landmarkFit?.rightSleeve?.overlapsTorso);
+  const hideLeftSleeve = Boolean(landmarkFit?.hiddenSleeves.left && sleeveStrength > 0);
+  const hideRightSleeve = Boolean(landmarkFit?.hiddenSleeves.right && sleeveStrength > 0);
+  const [coveredSleeves, setCoveredSleeves] = useState({ left: false, right: false });
   const waist = waistOverride ?? landmarkFit?.waistNarrowing ?? 0;
   const waistPosition = waistPositionOverride ?? landmarkFit?.waistPosition ?? DEFAULT_WAIST_POSITION;
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
@@ -178,6 +190,9 @@ export default function OverlayWarp() {
   const garmentAnchors = measurements?.anchors;
   const garmentProfiles = measurements?.profiles;
   const shirtShoulders = garmentAnchors?.shoulders;
+  const shirtCenterX = shirtShoulders
+    ? (shirtShoulders.left.x + shirtShoulders.right.x) / 2
+    : (garment?.naturalWidth ?? 0) / 2;
   // A full detected fit turns cleanup on. Keep any explicit choice for this photo and shirt.
   const showPhotoLayers = photoLayersOverride ?? Boolean(landmarkFit && hasExtraLandmarks && shirtShoulders);
   const shirtHemRow = torsoRows.at(-1);
@@ -568,13 +583,49 @@ export default function OverlayWarp() {
   const garmentMask = measurements?.mask;
   const partBounds = measurements?.bounds;
   useEffect(() => {
-    const material = meshRef.current?.material as THREE.MeshBasicMaterial | undefined;
-    if (!material?.map || !garment) return;
+    const mesh = meshRef.current;
+    if (!mesh?.material.map || !garment) return;
     // Keep the collar fabric and reveal the photo through the opening inside it.
-    material.map.image = (garmentMask && cutOutNeckOpening(garment, garmentMask, partBounds)) || garment;
-    material.map.needsUpdate = true;
+    const image = (garmentMask && cutOutNeckOpening(garment, garmentMask, partBounds)) || garment;
+    const split = garmentMask && (separateLeftSleeve || separateRightSleeve || hideLeftSleeve || hideRightSleeve)
+      ? splitSleeveTextures(image, garmentMask, shirtCenterX, {
+        left: separateLeftSleeve || hideLeftSleeve,
+        right: separateRightSleeve || hideRightSleeve,
+      })
+      : null;
+    mesh.material.map.image = split?.body ?? image;
+    mesh.material.map.needsUpdate = true;
+
+    const separateSleeves: Partial<Record<SleeveSide, SeparateSleeve>> = {};
+    for (const side of SLEEVE_SIDES) {
+      if (side === "left" ? hideLeftSleeve : hideRightSleeve) continue;
+      const sleeveImage = split?.[side];
+      if (!sleeveImage) continue;
+      const geometry = mesh.geometry.clone();
+      const texture = new THREE.CanvasTexture(sleeveImage);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+      const sleeveMesh = new THREE.Mesh(geometry, material);
+      sleeveMesh.frustumCulled = false;
+      sleeveMesh.renderOrder = side === "left" ? 1 : 2;
+      mesh.add(sleeveMesh);
+      const triangles = getVisibleGarmentTriangles(sleeveImage, geometry.attributes.uv.array, geometry.index?.array ?? []);
+      separateSleeves[side] = { mesh: sleeveMesh, triangles };
+    }
+    separateSleevesRef.current = separateSleeves;
+    setCoveredSleeves({ left: Boolean(separateSleeves.left), right: Boolean(separateSleeves.right) });
     renderRef.current();
-  }, [person, garment, garmentMask, partBounds, W, H]);
+
+    return () => {
+      for (const { mesh: sleeveMesh } of Object.values(separateSleeves)) {
+        mesh.remove(sleeveMesh);
+        sleeveMesh.material.map?.dispose();
+        sleeveMesh.material.dispose();
+        sleeveMesh.geometry.dispose();
+      }
+      separateSleevesRef.current = {};
+    };
+  }, [person, garment, garmentMask, partBounds, W, H, separateLeftSleeve, separateRightSleeve, hideLeftSleeve, hideRightSleeve, shirtCenterX]);
 
   //move, resize and rotate the garment
   useEffect(() => {
@@ -594,7 +645,7 @@ export default function OverlayWarp() {
     //garment's aspect ratio
     const aspect = garment.naturalHeight / garment.naturalWidth;
     //position attribute, (x,y,z) of every grid vertex
-    const geometry = mesh.geometry as THREE.PlaneGeometry;
+    const geometry = mesh.geometry;
     const pos = geometry.attributes.position;
     const rows = measurements?.rows;
     const torsoCenter = rows?.length
@@ -612,9 +663,6 @@ export default function OverlayWarp() {
       ? makeSleeveWeights(parts, columns)
       : null;
     const garmentWidth = garment.naturalWidth;
-    const shirtCenterX = measurements?.anchors.shoulders
-      ? (measurements.anchors.shoulders.left.x + measurements.anchors.shoulders.right.x) / 2
-      : garmentWidth / 2;
 
     const torsoVertices = original.slice();
     for (let i = 0; i < pos.count; i++) {
@@ -651,27 +699,48 @@ export default function OverlayWarp() {
         visibleTrianglesRef.current.set(geometry, visibleTriangles);
       }
       const imageSize = { width: garmentWidth, height: garment.naturalHeight };
-      for (const side of ["left", "right"] as const) {
+      for (const side of SLEEVE_SIDES) {
         const sleeve = side === "left" ? landmarkFit.leftSleeve : landmarkFit.rightSleeve;
         if (!sleeve) continue;
+        const strength = sleeveStrengthOverride ?? (sleeve.followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH);
+        const separate = separateSleevesRef.current[side];
+        if (separate) {
+          const sleevePositions = separate.mesh.geometry.attributes.position;
+          const fitted = warpSeparateSleeveMesh(original, torsoVertices, imageSize, sleeve, {
+            triangles: separate.triangles, strength, spread: sleeveSpread,
+          });
+          (sleevePositions.array as Float32Array).set(fitted);
+          sleevePositions.needsUpdate = true;
+          separate.mesh.material.wireframe = showGrid;
+          continue;
+        }
         finalVertices = warpSleeveMesh(original, finalVertices, imageSize, sleeve, {
           side,
           centerX: shirtCenterX,
           parts,
           weights: sleeve.followsWrist ? longSleeveWeights : sleeveWeights,
-          strength: sleeveStrengthOverride ?? (sleeve.followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH),
+          strength,
           spread: sleeveSpread,
           triangles: sleeve.followsWrist ? visibleTriangles ?? triangles : triangles,
         });
+      }
+    }
+    // With the sleeve adjustment disabled, the detached textures still share the torso's shape.
+    if (!sleeveWeights) {
+      for (const { mesh: sleeveMesh } of Object.values(separateSleevesRef.current)) {
+        const sleevePositions = sleeveMesh.geometry.attributes.position;
+        (sleevePositions.array as Float32Array).set(torsoVertices);
+        sleevePositions.needsUpdate = true;
+        sleeveMesh.material.wireframe = showGrid;
       }
     }
     (pos.array as Float32Array).set(finalVertices);
     pos.needsUpdate = true;
 
     //show grid lines if the checkbox is checked, otherwise hide them
-    (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
+    mesh.material.wireframe = showGrid;
     renderRef.current();
-  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveStrengthOverride, sleeveSpread, showGrid, person, garment, measurements, landmarkFit, followsWrist]);
+  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveStrengthOverride, sleeveSpread, showGrid, person, garment, measurements, landmarkFit, followsWrist, hideLeftSleeve, hideRightSleeve, shirtCenterX, W, H]);
 
   //helper function to create a slider input with a label
   // An image with large transparent margins can need a fit outside the
@@ -771,7 +840,8 @@ export default function OverlayWarp() {
         )}
         <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }} />
         {showPhotoLayers && canShowPhotoLayers && (
-          <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms" />
+          <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms"
+            coveredSleeves={sleeveStrength >= 0.85 ? coveredSleeves : undefined} />
         )}
         {showBodyPoints && landmarks && <BodyLandmarkOverlay landmarks={landmarks} width={W} height={H} />}
       </div>

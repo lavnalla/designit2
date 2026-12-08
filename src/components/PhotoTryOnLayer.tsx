@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { RGBAImage } from "../lib/photoTryOn";
+import type { CoveredSleeves, RGBAImage } from "../lib/photoTryOn";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 
 type LayerKind = "arms" | "shirtCleanup";
@@ -23,15 +23,23 @@ const layerDetails = {
   },
 };
 
-// Keep successful layers available when the same photo is shown again.
-const photoLayers = {
-  arms: new WeakMap<HTMLImageElement, Promise<RGBAImage | null>>(),
-  shirtCleanup: new WeakMap<HTMLImageElement, Promise<RGBAImage | null>>(),
+type LayerResult = {
+  photo: HTMLImageElement;
+  key: string;
+  layer: RGBAImage | null;
+  message: string | null;
 };
 
-async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind) {
-  const cache = photoLayers[kind];
-  const cached = cache.get(photo);
+// Keep successful layers for the same photo and sleeve coverage.
+const photoLayers = new WeakMap<HTMLImageElement, Map<string, Promise<RGBAImage | null>>>();
+
+async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind, key: string, coveredSleeves: CoveredSleeves) {
+  let cache = photoLayers.get(photo);
+  if (!cache) {
+    cache = new Map();
+    photoLayers.set(photo, cache);
+  }
+  const cached = cache.get(key);
   if (cached) return cached;
 
   const request = (async () => {
@@ -45,35 +53,43 @@ async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind) {
       return photoTryOn.cleanOriginalShirt(person);
     }
     const person = await source.person;
-    return photoTryOn.getVisibleArmLayer(person, { torsoOnly: true, preserveCrossedArmEdges: true });
+    return photoTryOn.getVisibleArmLayer(person, { torsoOnly: true, preserveCrossedArmEdges: true, coveredSleeves });
   })();
-  cache.set(photo, request);
+  cache.set(key, request);
 
   try {
     return await request;
   } catch (error) {
-    cache.delete(photo);
+    cache.delete(key);
     throw error;
   }
 }
 
-export default function PhotoTryOnLayer({ photo, kind }: { photo: HTMLImageElement; kind: LayerKind }) {
+export default function PhotoTryOnLayer({ photo, kind, coveredSleeves }: {
+  photo: HTMLImageElement;
+  kind: LayerKind;
+  coveredSleeves?: CoveredSleeves;
+}) {
   const details = layerDetails[kind];
+  const coverLeft = kind === "arms" && Boolean(coveredSleeves?.left);
+  const coverRight = kind === "arms" && Boolean(coveredSleeves?.right);
+  const key = kind === "arms" ? `arms-${coverLeft}-${coverRight}` : kind;
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [layer, setLayer] = useState<RGBAImage | null>(null);
-  const [message, setMessage] = useState<string | null>(details.loading);
+  const [result, setResult] = useState<LayerResult | null>(null);
+  const current = result?.photo === photo && result.key === key ? result : null;
+  const layer = current?.layer ?? null;
+  const message = current ? current.message : details.loading;
 
   useEffect(() => {
     let cancelled = false;
-    void loadPhotoLayer(photo, kind).then((result) => {
+    void loadPhotoLayer(photo, kind, key, { left: coverLeft, right: coverRight }).then((layer) => {
       if (cancelled) return;
-      setLayer(result);
-      if (!result) setMessage(details.empty);
+      setResult({ photo, key, layer, message: layer ? null : details.empty });
     }).catch(() => {
-      if (!cancelled) setMessage(details.failed);
+      if (!cancelled) setResult({ photo, key, layer: null, message: details.failed });
     });
     return () => { cancelled = true; };
-  }, [photo, kind, details]);
+  }, [photo, kind, key, coverLeft, coverRight, details]);
 
   useEffect(() => {
     const context = canvasRef.current?.getContext("2d");

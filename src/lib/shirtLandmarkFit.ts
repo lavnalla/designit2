@@ -8,7 +8,7 @@ type Shirt = Parameters<typeof getLandmarkTorsoFit>[2] & {
   sleeves?: { left: GarmentSleeve | null; right: GarmentSleeve | null };
 };
 
-type SleeveFit = {
+type SleevePath = {
   shoulder: Point;
   originalAngle: number;
   originalLength: number;
@@ -16,23 +16,33 @@ type SleeveFit = {
   upperLength: number;
   forearmAngle: number;
   length: number;
+};
+
+type SleeveFit = SleevePath & {
   followsWrist: boolean;
+  overlapsTorso: boolean;
+  crossesTorso: boolean;
 };
 
 const MAX_LONG_SLEEVE_STRETCH = 1.4;
 const MIN_TRIANGLE_AREA_RATIO = 0.15;
+
+function sleeveLength({ shoulder, cuff }: GarmentSleeve) {
+  return Math.hypot(cuff.x - shoulder.x, cuff.y - shoulder.y);
+}
 
 function getSleeveFit(
   sleeve: GarmentSleeve | null | undefined,
   elbow: Point | null,
   wrist: Point | null,
   shoulderSpan: number,
+  side: "left" | "right",
 ): SleeveFit | null {
   // If the elbow is hidden, a visible wrist can still give the sleeve a direction.
   const firstJoint = elbow ?? wrist;
   if (!sleeve || !firstJoint) return null;
   const { shoulder, cuff } = sleeve;
-  const originalLength = Math.hypot(cuff.x - shoulder.x, cuff.y - shoulder.y);
+  const originalLength = sleeveLength(sleeve);
   const upperLength = Math.hypot(firstJoint.x - shoulder.x, firstJoint.y - shoulder.y);
   if (originalLength < 1 || upperLength < 1) return null;
 
@@ -44,6 +54,11 @@ function getSleeveFit(
 
   // Measure the sleeve against the garment's shoulders so a short sleeve on a bent arm stays short.
   const followsWrist = wrist !== null && shoulderSpan >= 1 && originalLength >= shoulderSpan;
+  const inward = side === "left" ? 1 : -1;
+  const towardTorso = wrist && (wrist.x - shoulder.x) * inward;
+  const overlapsTorso = followsWrist && towardTorso !== null && towardTorso >= -shoulderSpan * 0.1;
+  const crossesTorso = followsWrist && elbow !== null && wrist !== null && towardTorso !== null &&
+    towardTorso > shoulderSpan * 0.25 && (wrist.x - elbow.x) * inward > shoulderSpan * 0.2;
   const maxLength = followsWrist ? originalLength * MAX_LONG_SLEEVE_STRETCH : originalLength;
   const length = wrist ? Math.min(maxLength, upperLength + forearmLength) : originalLength;
   return {
@@ -55,6 +70,8 @@ function getSleeveFit(
     forearmAngle,
     length,
     followsWrist,
+    overlapsTorso,
+    crossesTorso,
   };
 }
 
@@ -65,11 +82,20 @@ export function getLandmarkShirtFit(person: PersonLandmarks, preview: ImageSize,
   const shoulderSpan = shirt.shoulders
     ? Math.hypot(shirt.shoulders.right.x - shirt.shoulders.left.x, shirt.shoulders.right.y - shirt.shoulders.left.y)
     : 0;
+  const leftSleeve = getSleeveFit(shirt.sleeves?.left, garmentPoint(person.elbows.left), garmentPoint(person.wrists.left), shoulderSpan, "left");
+  const rightSleeve = getSleeveFit(shirt.sleeves?.right, garmentPoint(person.elbows.right), garmentPoint(person.wrists.right), shoulderSpan, "right");
+  // An untracked arm behind a visible crossed arm has no safe path for a long sleeve.
+  const isHidden = (side: "left" | "right", otherSleeve: SleeveFit | null) => {
+    const sleeve = shirt.sleeves?.[side];
+    return Boolean(otherSleeve?.crossesTorso && !person.elbows[side] && !person.wrists[side] &&
+      sleeve && sleeveLength(sleeve) >= shoulderSpan);
+  };
 
   return {
     ...torso,
-    leftSleeve: getSleeveFit(shirt.sleeves?.left, garmentPoint(person.elbows.left), garmentPoint(person.wrists.left), shoulderSpan),
-    rightSleeve: getSleeveFit(shirt.sleeves?.right, garmentPoint(person.elbows.right), garmentPoint(person.wrists.right), shoulderSpan),
+    leftSleeve,
+    rightSleeve,
+    hiddenSleeves: { left: isHidden("left", rightSleeve), right: isHidden("right", leftSleeve) },
   };
 }
 
@@ -205,19 +231,19 @@ function relaxSleeveTriangles(base: Float32Array, fitted: Float32Array, movable:
   }
 }
 
-/** Move one source pixel along the fitted sleeve path, keeping the shoulder seam attached. */
-export function warpLandmarkSleevePoint(point: Point, fit: SleeveFit, cuffWidth = 1): Point {
+/** Find the destination of a source pixel on the shoulder, elbow and wrist path. */
+function getSleeveTarget(point: Point, fit: SleevePath, cuffWidth: number, separate = false) {
   const fromShoulderX = point.x - fit.shoulder.x;
   const fromShoulderY = point.y - fit.shoulder.y;
   const cosOriginal = Math.cos(fit.originalAngle);
   const sinOriginal = Math.sin(fit.originalAngle);
   const sourceDistance = fromShoulderX * cosOriginal + fromShoulderY * sinOriginal;
-  if (sourceDistance <= 0) return point;
+  if (sourceDistance <= 0) return null;
 
   const progress = Math.min(1, sourceDistance / fit.originalLength);
   const distance = progress * fit.length;
-  // Around the elbow, round off the bend so adjacent triangles do not make a sharp crease.
-  const bendSize = Math.min(fit.upperLength * 0.2, Math.max(0, fit.length - fit.upperLength) * 0.5);
+  // An independent sleeve has more room for a smooth bend across the elbow.
+  const bendSize = Math.min(fit.upperLength * (separate ? 0.4 : 0.2), Math.max(0, fit.length - fit.upperLength) * 0.5);
   const bendProgress = bendSize > 0 ? Math.min(1, Math.max(0, (distance - fit.upperLength + bendSize) / (2 * bendSize))) : 0;
   const pastElbow = bendSize > 0
     ? bendProgress * bendProgress * bendSize + Math.max(0, distance - fit.upperLength - bendSize)
@@ -234,9 +260,55 @@ export function warpLandmarkSleevePoint(point: Point, fit: SleeveFit, cuffWidth 
   const beyondCuff = sourceDistance - progress * fit.originalLength;
   const targetX = centerX + beyondCuff * Math.cos(angle) - across * Math.sin(angle);
   const targetY = centerY + beyondCuff * Math.sin(angle) + across * Math.cos(angle);
-  const seam = Math.min(1, progress * 4);
-  const attachment = seam * seam * (3 - 2 * seam);
-  return { x: point.x + attachment * (targetX - point.x), y: point.y + attachment * (targetY - point.y) };
+  return { x: targetX, y: targetY, progress };
+}
+
+function sleeveAttachment(progress: number, seamFraction: number) {
+  const seam = Math.min(1, progress / seamFraction);
+  return seam * seam * (3 - 2 * seam);
+}
+
+/** Move one source pixel along the fitted sleeve path, keeping the shoulder seam attached. */
+export function warpLandmarkSleevePoint(point: Point, fit: SleevePath, cuffWidth = 1): Point {
+  const target = getSleeveTarget(point, fit, cuffWidth);
+  if (!target) return point;
+  const attachment = sleeveAttachment(target.progress, 0.25);
+  return { x: point.x + attachment * (target.x - point.x), y: point.y + attachment * (target.y - point.y) };
+}
+
+/** Fit a separate sleeve only over its own textured triangles, leaving the torso mesh untouched. */
+export function warpSeparateSleeveMesh(
+  original: Float32Array,
+  base: Float32Array,
+  garment: ImageSize,
+  fit: SleeveFit,
+  { triangles, strength, spread }: { triangles: ArrayLike<number>; strength: number; spread: number },
+) {
+  const fitted = base.slice();
+  if (strength <= 0) return fitted;
+
+  const aspect = garment.height / garment.width;
+  const movable = new Float32Array(base.length / 3);
+  const sleeveVertices = new Set(Array.from(triangles));
+  for (const index of sleeveVertices) {
+    const offset = index * 3;
+    const point = {
+      x: (original[offset] + 0.5) * garment.width,
+      y: (aspect / 2 - original[offset + 1]) * garment.width,
+    };
+    const target = getSleeveTarget(point, fit, spread, true);
+    if (!target) continue;
+
+    // Move the free sleeve at full strength after a small, fixed shoulder seam.
+    const attachment = sleeveAttachment(target.progress, 0.125);
+    fitted[offset] += strength * attachment * (target.x / garment.width - 0.5 - base[offset]);
+    fitted[offset + 1] += strength * attachment * (aspect / 2 - target.y / garment.width - base[offset + 1]);
+    // Give the elbow room to turn while keeping the cuff close to its wrist.
+    movable[index] = attachment * (1 - target.progress * 0.85);
+  }
+  relaxSleeveTriangles(base, fitted, movable, triangles);
+  keepWarpTrianglesOpen(base, fitted, triangles);
+  return fitted;
 }
 
 /** Move one sleeve on the mesh. Its shoulder stays attached and its cuff can follow the wrist. */

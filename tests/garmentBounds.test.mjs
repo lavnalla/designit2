@@ -5,7 +5,7 @@ import {
   cutOutNeckOpening,
   extractGarmentBounds, extractTorsoRowBoundaries,
   extractGarmentAnchorPoints, extractGarmentShapeProfiles,
-  extractGarmentVertexParts, getVisibleGarmentTriangles, measureGarmentCutout, measureGarmentMask,
+  extractGarmentVertexParts, getVisibleGarmentTriangles, measureGarmentCutout, measureGarmentMask, splitSleeveTextures,
 } from "../src/lib/garmentBounds.ts";
 
 // Pixel fixtures exercise the measurement algorithms without a browser dependency.
@@ -37,14 +37,19 @@ beforeEach(() => {
     createElement() {
       canvasCreations += 1;
       let image;
-      return { getContext: () => ({
+      const canvas = { getContext: () => ({
         drawImage: (loaded) => { image = loaded; },
         getImageData: () => {
           canvasReads += 1;
-          return { data: image.data.slice() };
+          return { data: (canvas.data ?? image.data).slice() };
         },
-        putImageData: ({ data }) => { canvasWrites.push(data.slice()); },
+        createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+        putImageData: ({ data }) => {
+          canvas.data = data.slice();
+          canvasWrites.push(canvas.data);
+        },
       }) };
+      return canvas;
     },
   };
 });
@@ -220,6 +225,60 @@ test("keeps every guard triangle if the garment pixels cannot be read", () => {
   const triangles = Uint16Array.from([0, 1, 2]);
 
   assert.deepEqual(getVisibleGarmentTriangles(fixtures.get(key), [0, 1, 1, 1, 0, 0], triangles), [0, 1, 2]);
+});
+
+test("moves only the selected sleeve and saves original colors and soft edges", () => {
+  const source = fixtures.get(fixture(8, 1, ({ pixel }) => {
+    const colors = [[1, 2, 3, 255], [20, 30, 40, 255], [50, 60, 70, 30], [90, 80, 70, 200],
+      [80, 90, 120, 255], [42, 20, 5, 255], [7, 8, 9, 255], [20, 30, 40, 0]];
+    colors.forEach((color, x) => pixel(x, 0, color));
+  }));
+  const { data } = fixtures.get(fixture(8, 1, ({ pixel }) => {
+    const labels = [[110, 0, 145, 255], [255, 0, 0, 255], [150, 105, 0, 30], [0, 255, 0, 255],
+      [255, 0, 255, 255], [255, 255, 0, 255], [255, 0, 0, 255], [255, 0, 0, 255]];
+    labels.forEach((label, x) => pixel(x, 0, label));
+  }));
+  const original = source.data.slice();
+  const split = splitSleeveTextures(source, { data, width: 8, height: 1 }, 4, { left: true, right: false });
+  assert.equal(canvasReads, 1);
+  assert.deepEqual([split.body.width, split.body.height, split.left.width, split.left.height], [8, 1, 8, 1]);
+  assert.equal(split.right, undefined);
+  const alpha = (canvas) => [...canvas.data.filter((_, index) => index % 4 === 3)];
+  assert.deepEqual(alpha(split.body), [255, 0, 0, 200, 255, 255, 255, 0]);
+  assert.deepEqual(alpha(split.left), [0, 255, 30, 100, 0, 0, 0, 0]);
+  assert.deepEqual(split.left.data.slice(4, 12), original.slice(4, 12));
+  assert.deepEqual(source.data, original);
+});
+
+test("reads cleaned canvas textures and checks visible triangles per sleeve", () => {
+  const source = fixtures.get(fixture(20, 20, ({ pixel }) => {
+    pixel(4, 3, [10, 20, 30, 255]);
+    pixel(4, 4, [40, 50, 60, 255]);
+    pixel(15, 14, [70, 80, 90, 220]);
+  }));
+  const opening = fixtures.get(fixture(20, 20, ({ pixel }) => pixel(4, 4, [255, 0, 255, 255])));
+  const cleaned = cutOutMarkedNeckOpening(source, { data: opening.data, width: 20, height: 20 });
+  const mask = fixtures.get(fixture(20, 20, ({ pixel }) => {
+    pixel(4, 3, [255, 0, 0, 255]);
+    pixel(4, 4, [255, 0, 0, 255]);
+    pixel(15, 14, [150, 0, 105, 255]);
+  }));
+  const split = splitSleeveTextures(cleaned, { data: mask.data, width: 20, height: 20 }, 10, { left: true, right: true });
+  assert.equal(cleaned.data[(4 * 20 + 4) * 4 + 3], 0);
+  assert.equal(split.left.data[(4 * 20 + 4) * 4 + 3], 0);
+  const uv = [[3, 2], [6, 2], [3, 5], [14, 13], [17, 13], [14, 16]].flatMap(([x, y]) => [x / 20, 1 - y / 20]);
+  const triangles = [0, 1, 2, 3, 4, 5];
+  assert.deepEqual(getVisibleGarmentTriangles(split.left, uv, triangles), [0, 1, 2]);
+  assert.deepEqual(getVisibleGarmentTriangles(split.right, uv, triangles), [3, 4, 5]);
+  assert.deepEqual(getVisibleGarmentTriangles(split.body, uv, triangles), []);
+});
+
+test("keeps the original garment if the sleeve split cannot read its canvas", () => {
+  const source = fixtures.get(fixture(10, 10, ({ rect }) => rect(0, 0, 3, 9, [255, 0, 0, 255])));
+  const original = source.data.slice();
+  globalThis.document.createElement = () => ({ getContext: () => null });
+  assert.equal(splitSleeveTextures(source, { data: source.data, width: 10, height: 10 }, 5, { left: true, right: false }), null);
+  assert.deepEqual(source.data, original);
 });
 
 test("neck opening paint clears only the marked texture alpha", () => {

@@ -142,30 +142,40 @@ export function cutOutMarkedNeckOpening(image: HTMLImageElement, mask: GarmentMa
     : null;
 }
 
-function readImagePixels(img: HTMLImageElement): GarmentMask {
-  const width = img.naturalWidth;
-  const height = img.naturalHeight;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+type GarmentTextureSource = HTMLImageElement | HTMLCanvasElement;
 
+function getTextureSize(image: GarmentTextureSource) {
+  return "naturalWidth" in image
+    ? { width: image.naturalWidth, height: image.naturalHeight }
+    : { width: image.width, height: image.height };
+}
+
+function readImagePixels(image: GarmentTextureSource): GarmentMask {
+  const { width, height } = getTextureSize(image);
+  const isImage = "naturalWidth" in image;
+  const canvas = isImage ? document.createElement("canvas") : image;
+  if (isImage) {
+    canvas.width = width;
+    canvas.height = height;
+  }
   const ctx = canvas.getContext("2d", {willReadFrequently: true,});
   if (!ctx) {
     throw new Error("Could not create canvas context.");
   }
-  ctx.drawImage(img, 0, 0);
+  if (isImage) ctx.drawImage(image, 0, 0);
   const { data } = ctx.getImageData(0, 0, width, height);
   return { data, width, height };
 }
 
 /** Keep the mesh triangles that can draw visible garment fabric. */
 export function getVisibleGarmentTriangles(
-  image: HTMLImageElement,
+  image: GarmentTextureSource,
   uvCoordinates: ArrayLike<number>,
   triangles: ArrayLike<number>,
 ): number[] {
   const allTriangles = Array.from(triangles);
-  if (!image.naturalWidth || !image.naturalHeight || !allTriangles.length || allTriangles.length % 3 !== 0) {
+  const { width, height } = getTextureSize(image);
+  if (!width || !height || !allTriangles.length || allTriangles.length % 3 !== 0) {
     return allTriangles;
   }
 
@@ -236,6 +246,86 @@ function closestGarmentPart(data: Uint8ClampedArray, index: number): GarmentPart
     }
   }
   return closestDistance <= MAX_COLOR_DISTANCE_SQUARED ? closestPart : null;
+}
+
+function isSleevePixel(mask: Uint8ClampedArray, index: number, textureAlpha: number) {
+  // Accept red blends while leaving blue collars, magenta openings and
+  // yellow shoulder details with the torso texture. Keep the red-claimed
+  // feathered edge when the original fabric is also semi-transparent.
+  return textureAlpha > 0 && mask[index + 3] >= Math.min(MIN_ALPHA, textureAlpha) &&
+    mask[index] >= 128 && mask[index + 1] < 128 && mask[index + 2] < 128;
+}
+
+function makeTextureLayer(width: number, height: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  return context ? { canvas, context, pixels: context.createImageData(width, height) } : null;
+}
+
+/** Separate moving sleeves from the torso while retaining the original texture coordinates. */
+export function splitSleeveTextures(
+  image: GarmentTextureSource,
+  mask: GarmentMask,
+  centerX: number,
+  sleeves: { left: boolean; right: boolean },
+): { body: HTMLCanvasElement; left?: HTMLCanvasElement; right?: HTMLCanvasElement } | null {
+  const { width, height } = getTextureSize(image);
+  if (!(width > 0 && height > 0 && centerX > 0 && centerX < width) || !(sleeves.left || sleeves.right) ||
+      mask.width !== width || mask.height !== height || mask.data.length !== width * height * 4) return null;
+
+  try {
+    const { data } = readImagePixels(image);
+    if (data.length !== mask.data.length) return null;
+    const body = makeTextureLayer(width, height);
+    const left = sleeves.left ? makeTextureLayer(width, height) : null;
+    const right = sleeves.right ? makeTextureLayer(width, height) : null;
+    if (!body || (sleeves.left && !left) || (sleeves.right && !right)) return null;
+    body.pixels.data.set(data);
+
+    const hasFabric = { left: false, right: false };
+    const middle = Math.ceil(centerX);
+    const hasSleeve = (index: number) => isSleevePixel(mask.data, index, data[index + 3]);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = (y * width + x) * 4;
+        if (data[index + 3] === 0) continue;
+        const side = x < middle ? "left" : "right";
+        const layer = side === "left" ? left : right;
+        if (!layer) continue;
+
+        const isSleeve = hasSleeve(index);
+        if (!isSleeve) {
+          const hasSleeveNeighbor = (x > (side === "left" ? 0 : middle) && hasSleeve(index - 4)) ||
+            (x + 1 < (side === "left" ? middle : width) && hasSleeve(index + 4)) ||
+            (y > 0 && hasSleeve(index - width * 4)) || (y + 1 < height && hasSleeve(index + width * 4));
+          if (!hasSleeveNeighbor) continue;
+          const part = closestGarmentPart(mask.data, index);
+          if (part !== "body" && part !== "shoulders") continue;
+        }
+
+        layer.pixels.data.set(data.subarray(index, index + 4), index);
+        if (isSleeve) {
+          // Move all of this pixel's opacity, so the sleeve's old outline cannot show through.
+          body.pixels.data[index + 3] = 0;
+          hasFabric[side] = true;
+        } else {
+          // A one-pixel underlap of body fabric softens the split at the shoulder seam.
+          layer.pixels.data[index + 3] *= 0.5;
+        }
+      }
+    }
+
+    if (!hasFabric.left && !hasFabric.right) return null;
+    body.context.putImageData(body.pixels, 0, 0);
+    if (left && hasFabric.left) left.context.putImageData(left.pixels, 0, 0);
+    if (right && hasFabric.right) right.context.putImageData(right.pixels, 0, 0);
+    return { body: body.canvas, left: hasFabric.left ? left?.canvas : undefined, right: hasFabric.right ? right?.canvas : undefined };
+  } catch {
+    // Keep the complete original texture when the browser cannot read or split it.
+    return null;
+  }
 }
 
 export function extractGarmentVertexParts(
