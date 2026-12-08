@@ -16,6 +16,28 @@ Detection, original-shirt cleanup and arm occlusion share the same cached photo 
 
 Install Git and Node.js 24, including npm. A Python server is not required for this browser-based demo. Other Studio tools may have their own Python requirements.
 
+To import the prepared integration before it is pushed to GitHub, download `designit-tryon-demo.bundle` into your Downloads folder. Open a terminal in your existing `designit-team` repository. Run `git status` and commit or stash your unfinished work first. Then run these commands, which work in Bash, macOS Terminal and PowerShell:
+
+```sh
+git fetch origin
+git bundle verify "$HOME/Downloads/designit-tryon-demo.bundle"
+git fetch "$HOME/Downloads/designit-tryon-demo.bundle" integration/tryon-demo
+git switch -c integration/tryon-demo FETCH_HEAD
+npm ci
+npm run check:overlay
+npm run dev
+```
+
+Use the actual download path if your browser saved the bundle somewhere else. If `integration/tryon-demo` already exists locally, choose a different new name in `git switch -c`; do not delete your existing work. A bundle is a Git package: this small bundle adds the integration commit and reuses both branches fetched from GitHub. It is not a standalone source ZIP. A fresh local clone works too, provided you clone normally rather than with `--depth` or `--single-branch`.
+
+Once you have reviewed the local demo, stop the server with Ctrl+C and publish the integration branch:
+
+```sh
+git push -u origin integration/tryon-demo
+```
+
+Open a pull request at https://github.com/DadaQuota/designit-team/compare/main...integration/tryon-demo with `main` as the base. If you used another local branch name, use that name in the push and compare URL. Review the PR and merge it when the team is satisfied. This integration has not been pushed on your behalf.
+
 Open Terminal on Ubuntu/macOS, or PowerShell on Windows. From your local repository, switch to the integration branch after importing it as described in the accompanying installation instructions. Once that branch has been pushed to GitHub, a teammate can use:
 
 ```sh
