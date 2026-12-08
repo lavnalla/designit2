@@ -8,7 +8,7 @@ export type BodyLandmark = Landmark & { z?: number };
 export type Neckline = { left: Point; right: Point; front: Point; curve?: Point[] };
 export type GarmentNeckline = Neckline & { fit?: "neck" | "preserve"; cutOpening?: boolean };
 export type BodyNeck = Neckline & { confidence: number };
-export type GarmentKind = "top" | "dress" | "skirt" | "pants";
+export type GarmentKind = "top" | "dress" | "skirt" | "pants" | "custom";
 export type HemTarget = "hip" | "knee" | "ankle";
 export type BodyFrame = {
   schema: "designit.body-frame";
@@ -27,6 +27,7 @@ export type GarmentProfile = {
   schema: "designit.garment";
   version: 1;
   kind: GarmentKind;
+  attachment?: "shoulders" | "hips";
   image: { width: number; height: number };
   bounds: { left: number; top: number; right: number; bottom: number };
   upper: { left: Point; right: Point };
@@ -47,7 +48,7 @@ export type FitSettings = {
   neckEase?: number;
 };
 export const DEFAULT_FIT: FitSettings = { ease: 1.08, scale: 1, length: 1, offsetX: 0, offsetY: 0, hemTarget: "hip", collarDepth: 0.65, neckEase: 1.08 };
-export const defaultHem = (kind: GarmentKind): HemTarget => kind === "top" ? "hip" : kind === "pants" ? "ankle" : "knee";
+export const defaultHem = (kind: GarmentKind): HemTarget => (kind === "top" || kind === "custom") ? "hip" : kind === "pants" ? "ankle" : "knee";
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const unit = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -152,10 +153,11 @@ export function readBodyFrame(value: unknown): BodyFrame {
 
 export function readGarmentProfile(value: unknown): GarmentProfile {
   if (!record(value) || value.schema !== "designit.garment" || value.version !== 1 ||
-      !["top", "dress", "skirt", "pants"].includes(String(value.kind)) || !record(value.bounds) || !record(value.sleeves)) {
-    throw new Error("Expected version 1 garment JSON with top, dress, skirt or pants geometry.");
+      !["top", "dress", "skirt", "pants", "custom"].includes(String(value.kind)) || !record(value.bounds) || !record(value.sleeves)) {
+    throw new Error("Expected version 1 garment JSON with a supported garment category.");
   }
   const image = dimensions(value.image);
+  if (value.attachment !== undefined && !["shoulders", "hips"].includes(String(value.attachment))) throw new Error("Invalid custom attachment.");
   const { left, top, right, bottom } = value.bounds;
   if (![left, top, right, bottom].every(unit) || (right as number) <= (left as number) || (bottom as number) <= (top as number)) throw new Error("Invalid garment bounds.");
   const upper = pair(value.upper), waist = pair(value.waist), hem = pair(value.hem);
@@ -177,8 +179,8 @@ export function readGarmentProfile(value: unknown): GarmentProfile {
       neckline.curve = curve;
     }
   }
-  if ((hem.left.y + hem.right.y) / 2 <= (upper.left.y + upper.right.y) / 2 + 0.02) throw new Error("Garment hem must be below its upper anchors.");
-  if (waist.left.y <= upper.left.y || waist.right.y <= upper.right.y || waist.left.y >= hem.left.y || waist.right.y >= hem.right.y) {
+  if (value.kind !== "custom" && (hem.left.y + hem.right.y) / 2 <= (upper.left.y + upper.right.y) / 2 + 0.02) throw new Error("Garment hem must be below its upper anchors.");
+  if (value.kind !== "custom" && (waist.left.y <= upper.left.y || waist.right.y <= upper.right.y || waist.left.y >= hem.left.y || waist.right.y >= hem.right.y)) {
     throw new Error("Garment waist anchors must be between upper anchors and hem.");
   }
   const sleeve = (v: unknown) => {
@@ -189,7 +191,7 @@ export function readGarmentProfile(value: unknown): GarmentProfile {
     return { shoulder, cuff };
   };
   return {
-    schema: "designit.garment", version: 1, kind: value.kind as GarmentKind, image,
+    schema: "designit.garment", version: 1, kind: value.kind as GarmentKind, image, ...(value.kind === "custom" ? { attachment: (value.attachment ?? "shoulders") as "shoulders" | "hips" } : {}),
     bounds: { left: left as number, top: top as number, right: right as number, bottom: bottom as number },
     upper, waist, hem, sleeves: { left: sleeve(value.sleeves.left), right: sleeve(value.sleeves.right) },
     crotch: value.crotch === null ? null : point(value.crotch),

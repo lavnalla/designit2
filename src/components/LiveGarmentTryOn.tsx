@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import GarmentCutoutEditor from "./GarmentCutoutEditor";
 import GarmentPartPainter from "./GarmentPartPainter";
 import GarmentAnchorEditor from "./GarmentAnchorEditor";
 import PhotoTryOnLayer from "./PhotoTryOnLayer";
@@ -31,6 +32,11 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
   const garmentSrc = garment?.src ?? selectedImageSrc ?? null;
   const [localMask, setLocalMask] = useState<{ garment: string; src: string } | null>(null);
   const maskSrc = localMask?.garment === garmentSrc ? localMask.src : garment ? null : partMaskSrc;
+  const [alphaMask, setAlphaMask] = useState<{ garment: string; src: string } | null>(null);
+  const alphaMaskSrc = alphaMask?.garment === garmentSrc ? alphaMask.src : null;
+  const [cutoutEditing, setCutoutEditing] = useState(false);
+  const [cleanupNeutralEdges, setCleanupNeutralEdges] = useState(false);
+  const [attachment, setAttachment] = useState<"shoulders" | "hips">("shoulders");
   const [editing, setEditing] = useState(false);
   const [prepared, setPrepared] = useState<(PreparedGarment & { preview: string }) | null>(null);
   const [profile, setProfile] = useState<GarmentProfile | null>(null);
@@ -150,19 +156,19 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
     const controller = new AbortController();
     jsonRequestRef.current++; // A pending JSON read must not calibrate a replacement garment/category/mask.
     setPreparing(true); setGarmentError(null); setPrepared(null); setProfile(null); rendererRef.current?.clear();
-    void prepareGarmentAsset(garmentSrc, maskSrc, kind, removeBackground, controller.signal).then((result) => {
+    void prepareGarmentAsset(garmentSrc, maskSrc, kind, removeBackground, controller.signal, { alphaMaskSrc, cleanupNeutralEdges, attachment }).then((result) => {
       if (controller.signal.aborted) return;
       const checked = readGarmentProfile(result.profile);
-      const canvas = document.createElement("canvas"); canvas.width = checked.image.width; canvas.height = checked.image.height;
+      const canvas = document.createElement("canvas"); canvas.width = result.texture?.width ?? checked.image.width; canvas.height = result.texture?.height ?? checked.image.height;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Could not create the cutout preview.");
-      const pixels = context.createImageData(canvas.width, canvas.height); pixels.data.set(result.rgba); context.putImageData(pixels, 0, 0);
+      const pixels = context.createImageData(canvas.width, canvas.height); pixels.data.set(result.texture?.rgba ?? result.rgba); context.putImageData(pixels, 0, 0);
       setPrepared({ ...result, preview: canvas.toDataURL("image/png") }); setProfile(checked);
-      setSettings((previous) => ({ ...previous, hemTarget: defaultHem(kind) }));
+      setSettings((previous) => ({ ...previous, hemTarget: defaultHem(kind), ...(kind === "custom" ? { ease: 1 } : {}) }));
     }).catch((reason) => { if (!controller.signal.aborted) setGarmentError(reason instanceof Error ? reason.message : "Garment preparation failed."); })
       .finally(() => { if (!controller.signal.aborted) setPreparing(false); });
     return () => controller.abort();
-  }, [garmentSrc, maskSrc, kind, removeBackground, prepareEpoch]);
+  }, [garmentSrc, maskSrc, kind, removeBackground, prepareEpoch, alphaMaskSrc, cleanupNeutralEdges, attachment]);
 
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -332,7 +338,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
       } else {
         if (!prepared) throw new Error("Prepare the matching garment before importing its JSON.");
         const next = readGarmentProfile(value);
-        if (next.kind !== kind || !sameAspect(prepared.profile.image.width, prepared.profile.image.height, next.image)) throw new Error("Garment JSON category or proportions differ. Select the matching garment and category first.");
+        if ((next.kind === "custom" && next.attachment !== attachment) || next.kind !== kind || !sameAspect(prepared.profile.image.width, prepared.profile.image.height, next.image)) throw new Error("Garment JSON category or proportions differ. Select the matching garment and category first.");
         setProfile({ ...next, image: prepared.profile.image });
       }
       setError(null);
@@ -352,16 +358,26 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
             <option value="webcam">Live camera</option><option value="photo">Photo</option><option value="video">Video file</option>
           </select></label>
           <label>Garment category<select aria-label="Garment category" className={input} value={kind} onChange={(event) => setKind(event.target.value as GarmentKind)}>
-            <option value="top">Top / shirt / jacket</option><option value="dress">Dress / long coat</option><option value="skirt">Skirt</option><option value="pants">Trousers / shorts</option>
+            <option value="top">Top / shirt / jacket</option><option value="dress">Dress / long coat</option><option value="skirt">Skirt</option><option value="pants">Trousers / shorts</option><option value="custom">Custom silhouette · proportional placement</option>
           </select></label>
+          {kind === "custom" && <label>Attach custom photo at<select aria-label="Custom attachment" className={input} value={attachment} onChange={(e) => setAttachment(e.target.value as typeof attachment)}><option value="shoulders">Shoulders</option><option value="hips">Waist / hips</option></select></label>}
           <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => void pickImage(file, "garment"))} /></label>
         </div>
         <p className="my-2 text-sm">{garment?.name ?? (selectedImageSrc ? "Using the selected Studio garment." : "No garment loaded.")}</p>
         <div className="flex flex-wrap items-center gap-3">
+          <button className={action} type="button" disabled={!garmentSrc || preparing} onClick={() => setCutoutEditing(true)}>Correct cutout / restore fabric</button>
           <button className={action} type="button" disabled={!garmentSrc} onClick={() => setEditing(true)}>Edit garment regions</button>
-          <label><input type="checkbox" checked={removeBackground} onChange={(event) => setRemoveBackground(event.target.checked)} /> Remove opaque background</label>
+          <label><input type="checkbox" disabled={!!alphaMaskSrc} checked={removeBackground} onChange={(event) => setRemoveBackground(event.target.checked)} /> Remove opaque background</label>
+          <label><input type="checkbox" disabled={!!alphaMaskSrc} checked={cleanupNeutralEdges} onChange={(e) => setCleanupNeutralEdges(e.target.checked)} /> Clean light neutral edge remnants (optional)</label>
+          {alphaMaskSrc && <button type="button" className={action} onClick={() => setAlphaMask(null)}>Discard edited cutout</button>}
           <button className={action} type="button" disabled={!garmentSrc || preparing} onClick={() => setPrepareEpoch((n) => n + 1)}>Reprocess garment</button>
         </div>
+        <p className="my-2 text-sm">Use a garment-only photo. Check the cutout before fitting; automatic background removal can miss white fabric, lace and open garments. Light-edge cleanup may remove pale trim. Custom silhouette keeps your outline and uses two editable placement anchors; it does not infer sleeves, collar wrapping or folds.</p>
+        <label className="mt-3 block text-sm">Import corrected alpha mask / cutout (PNG / WebP)<input aria-label="Import cutout mask" className={input} type="file" accept="image/png,image/webp" disabled={!garmentSrc} onChange={fileChange((file) => {
+          if (!["image/png", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) { setGarmentError("Choose a transparent cutout PNG or WebP smaller than 20 MB."); return; }
+          const url = URL.createObjectURL(file); urlsRef.current.add(url); if (garmentSrc) setAlphaMask({ garment: garmentSrc, src: url });
+        })} /></label>
+        <p className="mt-1 text-xs">The alpha channel controls coverage; a black/white RGB mask without transparency is opaque. Region colors only control part labels when a corrected cutout is active.</p>
         <label className="mt-3 block text-sm">Import saved region mask (PNG / WebP)<input aria-label="Import region mask" className={input} type="file" accept="image/png,image/webp" disabled={!garmentSrc} onChange={fileChange((file) => {
           if (!["image/png", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) { setGarmentError("Choose a region-mask PNG or WebP smaller than 20 MB."); return; }
           const url = URL.createObjectURL(file); urlsRef.current.add(url); if (garmentSrc) setLocalMask({ garment: garmentSrc, src: url });
@@ -446,14 +462,14 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
       <fieldset className="grid gap-3 rounded-xl border border-stone-300 p-4 sm:grid-cols-2" disabled={!profile}>
         <legend className="px-2 font-semibold">Fit adjustments</legend>
         {([['scale', 'Overall size', 0.5, 1.7], ['length', 'Garment length', 0.5, 1.7], ['ease', 'Width / ease', 0.8, 1.6], ['offsetX', 'Horizontal offset', -0.3, 0.3], ['offsetY', 'Vertical offset', -0.3, 0.3]] as const).map(([key, label, min, max]) => <label key={key}>{label}: {settings[key].toFixed(2)}<input className="block w-full" type="range" min={min} max={max} step={0.01} value={settings[key]} onChange={(event) => update(key, Number(event.target.value))} /></label>)}
-        <label>Hem target<select aria-label="Hem target" className={input} value={settings.hemTarget} onChange={(event) => update("hemTarget", event.target.value as HemTarget)}><option value="hip">Hips / top length</option><option value="knee">Knees</option><option value="ankle">Ankles</option></select></label>
+        <label>Hem target<select disabled={kind === "custom"} aria-label="Hem target" className={input} value={settings.hemTarget} onChange={(event) => update("hemTarget", event.target.value as HemTarget)}><option value="hip">Hips / top length</option><option value="knee">Knees</option><option value="ankle">Ankles</option></select></label>
         {(kind === "top" || kind === "dress") && <>
           <label>Neck opening ease: {(settings.neckEase ?? 1.08).toFixed(2)}<input className="block w-full" type="range" min={0.7} max={1.8} step={0.01} value={settings.neckEase ?? 1.08} onChange={(event) => update("neckEase", Number(event.target.value))} /></label>
           <label>Collar depth: {(settings.collarDepth ?? 0.65).toFixed(2)}<input className="block w-full" type="range" min={0} max={1.2} step={0.01} value={settings.collarDepth ?? 0.65} onChange={(event) => update("collarDepth", Number(event.target.value))} /></label>
         </>}
-        <button className={action} type="button" onClick={() => setSettings({ ...DEFAULT_FIT, hemTarget: defaultHem(kind) })}>Reset fit adjustments</button>
+        <button className={action} type="button" onClick={() => setSettings({ ...DEFAULT_FIT, hemTarget: defaultHem(kind), ...(kind === "custom" ? { ease: 1 } : {}) })}>Reset fit adjustments</button>
       </fieldset>
-      {profile && prepared && <GarmentAnchorEditor profile={profile} preview={prepared.preview} onChange={setProfile} />}
+      {profile && prepared && <GarmentAnchorEditor key={kind} profile={profile} preview={prepared.preview} onChange={setProfile} />}
       <details className="rounded-xl border border-stone-300 p-4"><summary className="cursor-pointer font-semibold">Landmark JSON import / export</summary>
         <p className="my-2 text-sm">The worker sends versioned body-frame JSON directly to the mesh. Downloads preserve the same unmirrored coordinates. Import only JSON from the matching photo/garment and crop.</p>
         <div className="flex flex-wrap gap-3"><button className={action} disabled={!lastFrame} onClick={() => lastFrame && downloadJson(lastFrame, "body-frame.json")}>Download body JSON</button><button className={action} disabled={!profile} onClick={() => profile && downloadJson(profile, "garment-anchors.json")}>Download garment JSON</button>
@@ -468,6 +484,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
       </details>
       <p className="text-sm text-stone-700">One person at a time. Trousers require visible hips, knees and ankles. Hidden or low-confidence joints are not replaced by demo points. Loose, layered, side/back-view garments and fabric physics need further models; use this as a visual preview, not a sizing measurement.</p>
       {onClose && <button className={action} onClick={onClose}>Close fitting</button>}
+      {cutoutEditing && garmentSrc && <GarmentCutoutEditor key={garmentSrc} source={garmentSrc} initial={alphaMaskSrc ?? prepared?.preview ?? null} onApply={(src) => { setAlphaMask({ garment: garmentSrc, src }); setCutoutEditing(false); }} onClose={() => setCutoutEditing(false)} />}
       {editing && garmentSrc && <GarmentPartPainter imageSrc={garmentSrc} onSave={(src) => setLocalMask({ garment: garmentSrc, src })} onContinue={() => setEditing(false)} onClose={() => setEditing(false)} continueLabel="Use regions in live fitting" />}
     </section>
   );

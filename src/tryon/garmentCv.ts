@@ -4,7 +4,7 @@ import { refineProductMatte } from "./productMatte";
 import { frontCollarFromRegions, shoulderSeams, shortSleeveCuff } from "./garmentSeams";
 
 type CV = typeof import("@techstark/opencv-js");
-export type GarmentRequest = { width: number; height: number; rgba: Uint8ClampedArray; parts?: Uint8ClampedArray; kind: GarmentKind; removeBackground: boolean };
+export type GarmentRequest = { width: number; height: number; rgba: Uint8ClampedArray; parts?: Uint8ClampedArray; kind: GarmentKind; removeBackground: boolean; silhouette?: Uint8Array; cleanupNeutralEdges?: boolean; attachment?: "shoulders" | "hips" };
 export type PreparedGarment = { profile: GarmentProfile; rgba: Uint8ClampedArray; parts: Uint8ClampedArray; warnings: string[];
   texture?: { width: number; height: number; rgba: Uint8ClampedArray } };
 
@@ -12,7 +12,7 @@ export type PreparedGarment = { profile: GarmentProfile; rgba: Uint8ClampedArray
 export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
   const { width: w, height: h } = input;
   if (!Number.isInteger(w) || !Number.isInteger(h) || w < 16 || h < 16 || w > 1024 || h > 1024 || input.rgba.length !== w * h * 4 ||
-      (input.parts && input.parts.length !== input.rgba.length)) throw new Error("Invalid garment pixels; use an image at least 16 pixels wide/high.");
+      (input.parts && input.parts.length !== input.rgba.length) || (input.silhouette && input.silhouette.length !== w * h)) throw new Error("Invalid garment pixels; use an image at least 16 pixels wide/high.");
   const n = w * h, rgba = input.rgba.slice(), warnings: string[] = [];
   const raw = new Uint8Array(n);
   const transparent = input.rgba.some((value, index) => index % 4 === 3 && value < 64);
@@ -34,7 +34,10 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
   };
   const keep = <T extends { delete(): void }>(mat: T): T => { disposable.push(mat); return mat; };
   try {
-    if (transparent || !input.removeBackground) {
+    if (input.silhouette) {
+      for (let i = 0; i < n; i++) raw[i] = input.silhouette[i] > 0 && rgba[i * 4 + 3] > 0 ? 255 : 0;
+      warnings.push("Your edited cutout is authoritative. Automatic edge removal and opening cuts are disabled.");
+    } else if (transparent || !input.removeBackground) {
       for (let i = 0; i < n; i++) raw[i] = rgba[4 * i + 3] >= 64 ? 255 : 0;
       if (!transparent) warnings.push("Background removal is off. An opaque product photo will appear as a rectangle.");
     } else if (painted) {
@@ -57,10 +60,10 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
     // Never fill collar/leg holes. Contours remove only very small disconnected components.
     const binary = keep(cv.matFromArray(h, w, cv.CV_8UC1, raw));
     const cleaned = keep(new cv.Mat());
-    if (!transparent && !painted && input.removeBackground) {
+    if (!input.silhouette && !transparent && !painted && input.removeBackground) {
       const kernel = keep(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3)));
       cv.morphologyEx(binary, cleaned, cv.MORPH_OPEN, kernel);
-    } else if (!transparent && painted && input.removeBackground) {
+    } else if (!input.silhouette && !transparent && painted && input.removeBackground) {
       const kernel = keep(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3)));
       cv.morphologyEx(binary, cleaned, cv.MORPH_CLOSE, kernel);
     } else binary.copyTo(cleaned);
@@ -71,14 +74,15 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
     const largest = Math.max(0, ...areas);
     if (largest < n * 0.002) throw new Error("No usable garment silhouette found. Use a transparent cutout or correct the garment regions.");
     const components = keep(cv.Mat.zeros(h, w, cv.CV_8UC1));
-    for (let i = 0; i < areas.length; i++) if (areas[i] >= Math.max(2, largest * 0.001)) cv.drawContours(components, contours, i, new cv.Scalar(255), cv.FILLED);
+    for (let i = 0; i < areas.length; i++) if (input.silhouette || areas[i] >= Math.max(2, largest * 0.001)) cv.drawContours(components, contours, i, new cv.Scalar(255), cv.FILLED);
     const mask = new Uint8Array(n), parts = new Uint8ClampedArray(n * 4);
     let left = w, top = h, right = 0, bottom = 0, count = 0;
     for (let i = 0; i < n; i++) {
       mask[i] = cleaned.data[i] && components.data[i] ? 255 : 0;
       const p = i * 4;
-      if (input.parts && input.parts[p] > 220 && input.parts[p + 1] < 40 && input.parts[p + 2] > 220 && input.parts[p + 3] >= 64) mask[i] = 0;
+      if (!input.silhouette && input.parts && input.parts[p] > 220 && input.parts[p + 1] < 40 && input.parts[p + 2] > 220 && input.parts[p + 3] >= 64) mask[i] = 0;
       if (!mask[i]) { rgba[p + 3] = 0; continue; }
+      if (input.silhouette) rgba[p + 3] = Math.min(rgba[p + 3], input.silhouette[i]);
       const x = i % w, y = Math.floor(i / w);
       left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); count++;
       let color = input.parts ? canonical(input.parts, p) : null;
@@ -95,10 +99,18 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
       parts.set(color ?? [0, 255, 0, 255], p);
     }
     if (count < n * 0.005) throw new Error("The cutout is too small. Correct the mask or use a tightly framed transparent garment image.");
-    if (input.removeBackground && !transparent) {
+    if (!input.silhouette && input.cleanupNeutralEdges !== false && input.removeBackground && !transparent) {
       const refined = refineProductMatte(rgba, w, h);
       if (refined.removed) warnings.push("Light background remnants were removed from the cutout edge. Review the result before fitting.");
       for (let i = 0; i < n; i++) if (!rgba[i * 4 + 3]) { mask[i] = 0; parts[i * 4 + 3] = 0; }
+    }
+    if (input.kind === "custom") {
+      const dx = right - left, dy = bottom - top;
+      const pairAt = (t: number) => ({ left: { x: (left + dx * .1) / w, y: (top + dy * t) / h }, right: { x: (right - dx * .1) / w, y: (top + dy * t) / h } });
+      return { rgba, parts, warnings: [...warnings, "Custom placement preserves the cutout silhouette. Calibrate the two placement anchors; no garment topology is assumed."], profile: {
+        schema: "designit.garment", version: 1, kind: "custom", attachment: input.attachment ?? "shoulders", image: { width: w, height: h },
+        bounds: { left: left / w, right: right / w, top: top / h, bottom: bottom / h }, upper: pairAt(.1), waist: pairAt(.6), hem: pairAt(.95), sleeves: { left: null, right: null }, crotch: null, neckline: null,
+      } };
     }
     const geometryParts = parts.slice();
     for (let k = 0; k < geometryParts.length; k += 4) {
@@ -155,7 +167,7 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
       }
     }
     const frontCollar = !lower ? frontCollarFromRegions(parts, w, h, rgba) : null;
-    if (frontCollar) { neckline = frontCollar; warnings.push("A front collar opening was traced from the blue ring; its inner/back product fabric is hidden. Review the opening in calibration."); }
+    if (frontCollar) { neckline = { ...frontCollar, cutOpening: !input.silhouette }; warnings.push(input.silhouette ? "Front collar estimated; your edited opening is preserved. Enable a neckline cut only if wanted." : "A front collar opening was traced from the blue ring; its inner/back product fabric is hidden. Review the opening in calibration."); }
     const span = (upper.right.x - upper.left.x) * w;
     const sleeves = lower ? { left: null, right: null } : {
       left: measured.sleeves?.left ? { shoulder: upper.left, cuff: shortSleeveCuff(parts, w, h, "left", span) ?? normalize(measured.sleeves.left.cuff) } : null,

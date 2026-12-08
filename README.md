@@ -54,3 +54,5 @@ In PowerShell, use `npm.cmd run check:overlay` and `npm.cmd run build`.
 ## Optional services
 
 No account credentials or Python process are needed for the warp lab. `.env.example` lists optional development-only configuration for other routes. `.env.local`, `node_modules`, and `.next` stay on each developer's machine.
+
+Photo-only cutout correction and custom placement: [workflow and same-branch update guide](docs/PHOTO_WORKFLOW.md).

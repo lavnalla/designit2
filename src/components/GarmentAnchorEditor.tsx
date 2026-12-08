@@ -17,6 +17,7 @@ function getPoint(profile: GarmentProfile, key: AnchorName): Point | null {
 export default function GarmentAnchorEditor({ profile, preview, onChange }: { profile: GarmentProfile; preview: string; onChange(profile: GarmentProfile): void }) {
   const [selected, setSelected] = useState<AnchorName>("upper.left");
   const [error, setError] = useState<string | null>(null);
+  const availableNames = profile.kind === "custom" ? names.slice(0, 2) : names;
   const current = getPoint(profile, selected) ?? { x: 0.5, y: 0.45 };
   const update = (point: Point) => {
     const next = structuredClone(profile), keys = selected.split(".");
@@ -41,6 +42,7 @@ export default function GarmentAnchorEditor({ profile, preview, onChange }: { pr
     <details className="rounded-xl border border-stone-300 bg-white p-3">
       <summary className="cursor-pointer font-semibold">Calibrate garment anchors</summary>
       <p className="my-2 text-sm">Choose an anchor, then click its position on the garment or enter normalized coordinates. Upper anchors are shoulder seams for tops/dresses and waistband edges for skirts/pants.</p>
+      {profile.kind === "custom" && <p className="my-2 text-sm">Custom placement uses only these two upper anchors. Put them at the garment points that should meet the selected shoulder or waist/hip targets. Natural photo proportions are retained at default fit settings.</p>}
       {(profile.kind === "top" || profile.kind === "dress") && <>
         <p className="my-2 text-sm">Mark the front inner rim, rather than the product photo’s back collar. Enable the opening cutout to hide the fabric above that curve.</p>
         {profile.neckline && <label className="block"><input type="checkbox" checked={profile.neckline.cutOpening ?? false} onChange={(event) => onChange({ ...profile, neckline: { ...profile.neckline!, cutOpening: event.target.checked } })} /> Cut out neck opening</label>}
@@ -53,7 +55,7 @@ export default function GarmentAnchorEditor({ profile, preview, onChange }: { pr
         </select></label>}
       </>}
       <label className="block">Anchor <select className="m-2 rounded border p-2" value={selected} onChange={(event) => setSelected(event.target.value as AnchorName)}>
-        {names.map((name, index) => <option key={name} value={name}>{labels[index]}</option>)}
+        {availableNames.map((name) => <option key={name} value={name}>{labels[names.indexOf(name)]}</option>)}
       </select></label>
       <div className="flex flex-wrap gap-3">{(["x", "y"] as const).map((axis) => <label key={axis}>{axis.toUpperCase()} <input aria-label={`${labels[names.indexOf(selected)]} ${axis}`} className="w-24 rounded border p-2" type="number" min={0} max={1} step={0.005} value={Number(current[axis].toFixed(4))} onChange={(event) => update({ ...current, [axis]: Number(event.target.value) })} /></label>)}</div>
       {error && <p role="alert" className="my-2 text-red-800">{error}</p>}
@@ -68,7 +70,7 @@ export default function GarmentAnchorEditor({ profile, preview, onChange }: { pr
             const curve = Array.from({ length: 41 }, (_, i) => { const x = neck.left.x + (neck.right.x - neck.left.x) * i / 40; return `${x * 100},${necklineY(neck, x) * 100}`; }).join(" ");
             return <polygon points={`${neck.left.x * 100},0 ${curve} ${neck.right.x * 100},0`} fill={neck.cutOpening ? "#f5f5f4" : "none"} stroke="#c2410c" strokeWidth={0.3} />;
           })()}
-          {names.map((name) => { const p = getPoint(profile, name); return p && <circle key={name} cx={p.x * 100} cy={p.y * 100} r={name === selected ? 2 : 1.2} fill={name === selected ? "#c2410c" : "#166534"} stroke="white" strokeWidth={0.4} />; })}
+          {availableNames.map((name) => { const p = getPoint(profile, name); return p && <circle key={name} cx={p.x * 100} cy={p.y * 100} r={name === selected ? 2 : 1.2} fill={name === selected ? "#c2410c" : "#166534"} stroke="white" strokeWidth={0.4} />; })}
         </svg>
       </div>
     </details>

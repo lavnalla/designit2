@@ -1,3 +1,4 @@
+import { fitProportional } from "./proportionalFit";
 import { keepWarpTrianglesOpen } from "../lib/shirtLandmarkFit";
 import { fabricVertexWeights, fitMesh, type FabricRegion } from "./meshFit";
 import { visibleJoint, type BodyFrame, type FitSettings, type GarmentProfile } from "./schema";
@@ -18,6 +19,7 @@ export function visibleFabricTriangles(profile: GarmentProfile, parts: Uint8Clam
  * A valid individual sleeve can still invert a neighboring triangle at a painted part boundary. */
 export function fitGarmentSurface(profile: GarmentProfile, body: BodyFrame, uv: ArrayLike<number>, triangles: ArrayLike<number>, parts: Uint8ClampedArray | undefined, settings: FitSettings,
   weights = fabricVertexWeights(profile, parts, uv), active = visibleFabricTriangles(profile, parts, uv, triangles)) {
+  if (profile.kind === "custom") return fitProportional(profile, body, uv, settings);
   const baseline = fitMesh({ ...profile, neckline: null }, body, uv, triangles, parts, settings, "body");
   if ("reason" in baseline) return baseline;
   const names: FabricRegion[] = ["body", "sleeveLeft", "sleeveRight"];

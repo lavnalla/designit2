@@ -29,7 +29,7 @@ export function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageE
   });
 }
 
-export async function prepareGarmentAsset(src: string, maskSrc: string | null, kind: GarmentKind, removeBackground: boolean, signal: AbortSignal): Promise<PreparedGarment> {
+export async function prepareGarmentAsset(src: string, maskSrc: string | null, kind: GarmentKind, removeBackground: boolean, signal: AbortSignal, options: { alphaMaskSrc?: string | null; cleanupNeutralEdges?: boolean; attachment?: "shoulders" | "hips" } = {}): Promise<PreparedGarment> {
   const image = await loadImage(src, signal);
   const scale = Math.min(1, 1024 / Math.max(image.naturalWidth, image.naturalHeight));
   const width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);
@@ -46,10 +46,20 @@ export async function prepareGarmentAsset(src: string, maskSrc: string | null, k
     context.clearRect(0, 0, width, height); context.drawImage(mask, 0, 0, width, height);
     parts = context.getImageData(0, 0, width, height).data;
   }
+  let silhouette: Uint8Array | undefined;
+  let alphaImage: HTMLImageElement | undefined;
+  if (options.alphaMaskSrc) {
+    alphaImage = await loadImage(options.alphaMaskSrc, signal);
+    if (Math.abs(alphaImage.naturalWidth / alphaImage.naturalHeight - image.naturalWidth / image.naturalHeight) > 0.01) throw new Error("The cutout mask has different proportions from this garment.");
+    context.clearRect(0, 0, width, height); context.drawImage(alphaImage, 0, 0, width, height);
+    const pixels = context.getImageData(0, 0, width, height).data;
+    silhouette = new Uint8Array(width * height);
+    for (let i = 0; i < silhouette.length; i++) silhouette[i] = pixels[i * 4 + 3];
+  }
   if (signal.aborted) throw new Error("Garment preparation cancelled.");
   // The worker takes ownership of parts.buffer. Keep intentional openings in an independent buffer
   // BEFORE transfer; consulting the detached source mask in onmessage breaks every saved-mask import.
-  const openings = sourceHasAlpha && parts ? copyPaintedOpenings(parts) : null;
+  const openings = !alphaImage && sourceHasAlpha && parts ? copyPaintedOpenings(parts) : null;
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./garment.worker.ts", import.meta.url), { type: "module" });
     const finish = () => { clearTimeout(timeout); signal.removeEventListener("abort", abort); worker.terminate(); };
@@ -70,7 +80,7 @@ export async function prepareGarmentAsset(src: string, maskSrc: string | null, k
           const tc = texture.getContext("2d", { willReadFrequently: true });
           if (!tc) throw new Error("Could not preserve the full-resolution garment texture.");
           tc.drawImage(image, 0, 0, tw, th);
-          if (!sourceHasAlpha) {
+          if (!alphaImage && !sourceHasAlpha) {
             // Refine only an opaque source's cutout. Transparent PNGs keep their original fine alpha
             // and detached details instead of inheriting the analysis mask's 1024px component filter.
             const maskPixels = context.createImageData(width, height); maskPixels.data.set(result.rgba);
@@ -79,7 +89,17 @@ export async function prepareGarmentAsset(src: string, maskSrc: string | null, k
             tc.drawImage(canvas, 0, 0, tw, th); tc.globalCompositeOperation = "source-over";
           }
           const pixels = tc.getImageData(0, 0, tw, th);
-          if (removeBackground && !sourceHasAlpha) refineProductMatte(pixels.data, tw, th);
+          if (alphaImage) {
+            // Alpha is the desired final coverage, capped by source transparency. Multiplication
+            // would progressively fade translucent fabric every time the editor is reopened.
+            const alphaCanvas = document.createElement("canvas"); alphaCanvas.width = tw; alphaCanvas.height = th;
+            const ac = alphaCanvas.getContext("2d", { willReadFrequently: true });
+            if (!ac) throw new Error("Could not apply the cutout alpha.");
+            ac.drawImage(alphaImage, 0, 0, tw, th);
+            const alpha = ac.getImageData(0, 0, tw, th).data;
+            for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = Math.min(pixels.data[i], alpha[i]);
+          }
+          if (!alphaImage && options.cleanupNeutralEdges !== false && removeBackground && !sourceHasAlpha) refineProductMatte(pixels.data, tw, th);
           if (openings) {
             // An explicitly painted opening is intentional, unlike an automatically guessed curve.
             for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
@@ -95,7 +115,7 @@ export async function prepareGarmentAsset(src: string, maskSrc: string | null, k
     worker.onerror = (event) => { finish(); reject(new Error(event.message || "OpenCV worker failed. Run npm run sync:opencv, restart the server and retry.")); };
     worker.onmessageerror = () => { finish(); reject(new Error("Could not read the prepared garment.")); };
     try {
-      worker.postMessage({ id: 1, width, height, rgba, parts, kind, removeBackground }, [rgba.buffer, ...(parts ? [parts.buffer] : [])]);
+      worker.postMessage({ id: 1, width, height, rgba, parts, kind, removeBackground, silhouette, cleanupNeutralEdges: options.cleanupNeutralEdges, attachment: options.attachment }, [rgba.buffer, ...(parts ? [parts.buffer] : []), ...(silhouette ? [silhouette.buffer] : [])]);
     } catch (error) { finish(); reject(error instanceof Error ? error : new Error("Could not send garment pixels.")); }
   });
 }
