@@ -45,7 +45,7 @@ async function loadPhotoLayer(photo: HTMLImageElement, kind: LayerKind) {
       return photoTryOn.cleanOriginalShirt(person);
     }
     const person = await source.person;
-    return photoTryOn.getVisibleArmLayer(person, { torsoOnly: true });
+    return photoTryOn.getVisibleArmLayer(person, { torsoOnly: true, preserveCrossedArmEdges: true });
   })();
   cache.set(photo, request);
 

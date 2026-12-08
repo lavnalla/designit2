@@ -69,13 +69,18 @@ test("arm layer keeps the original forearm and hand pixels over a crossed-arm ph
     image.data.set(rgba, index * 4);
     return index * 4;
   };
+  for (let y = 50; y <= 56; y += 1) {
+    for (let x = 40; x <= 48; x += 1) setPixel(x, y, HUMAN_BODY_SKIN, skin);
+  }
   const forearmPixel = setPixel(44, 53, HUMAN_BODY_SKIN, skin);
+  const forearmEdge = (50 * width + 44) * 4;
   const handPixel = setPixel(69, 47, HUMAN_BODY_SKIN, hand);
   const outsideTorso = setPixel(23, 58, HUMAN_BODY_SKIN, skin);
   const upperArm = setPixel(26, 39, HUMAN_BODY_SKIN, skin);
   const torso = setPixel(52, 70, HUMAN_BODY_SKIN, skin);
   const oldShirt = setPixel(50, 51, HUMAN_CLOTHES, skin);
   const cheek = setPixel(67, 46, HUMAN_FACE_SKIN, skin);
+  const background = setPixel(44, 49, HUMAN_BACKGROUND, [255, 255, 255, 255]);
 
   const layer = getVisibleArmLayer({ image, human, pose });
   assert.ok(layer);
@@ -94,6 +99,17 @@ test("arm layer keeps the original forearm and hand pixels over a crossed-arm ph
   assert.deepEqual([...torsoLayer.data.slice(forearmPixel, forearmPixel + 4)], skin);
   assert.deepEqual([...torsoLayer.data.slice(handPixel, handPixel + 4)], hand);
   assert.deepEqual([...torsoLayer.data.slice(outsideTorso, outsideTorso + 4)], [0, 0, 0, 0]);
+
+  const softerLayer = getVisibleArmLayer({ image, human, pose }, { torsoOnly: true, preserveCrossedArmEdges: true });
+  assert.ok(softerLayer);
+  const readSofterPixel = (offset) => [...softerLayer.data.slice(offset, offset + 4)];
+  assert.deepEqual(readSofterPixel(forearmPixel), skin);
+  assert.deepEqual(readSofterPixel(forearmEdge).slice(0, 3), skin.slice(0, 3));
+  assert.ok(softerLayer.data[forearmEdge + 3] > 0 && softerLayer.data[forearmEdge + 3] < 255);
+  assert.ok(softerLayer.data[outsideTorso + 3] > 0);
+  for (const offset of [upperArm, torso, oldShirt, cheek, background]) {
+    assert.deepEqual(readSofterPixel(offset), [0, 0, 0, 0]);
+  }
 
   assert.equal(getVisibleArmLayer({ image, human, pose: null }), null);
   pose[16].visibility = 0.1;
@@ -123,6 +139,7 @@ test("torso-only arm layer leaves a hanging forearm and hand under the new sleev
   const person = { image, human, pose };
   assert.ok(getVisibleArmLayer(person));
   assert.equal(getVisibleArmLayer(person, { torsoOnly: true }), null);
+  assert.equal(getVisibleArmLayer(person, { torsoOnly: true, preserveCrossedArmEdges: true }), null);
 });
 
 test("shirt cleanup fills the old shirt and sleeves while preserving the rest of the photo", () => {

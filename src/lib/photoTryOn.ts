@@ -672,10 +672,27 @@ function bodyTorsoZone(body: Body) {
   return { top, bottom, halfWidth: (topHalf + bottomHalf) / 2, contains };
 }
 
+function softenArmEdges(data: Uint8ClampedArray, width: number, height: number) {
+  const selected = new Uint8Array(width * height);
+  for (let pixel = 0; pixel < selected.length; pixel += 1) {
+    selected[pixel] = data[pixel * 4 + 3] > 0 ? 1 : 0;
+  }
+  for (let pixel = 0; pixel < selected.length; pixel += 1) {
+    if (!selected[pixel]) continue;
+    const x = pixel % width;
+    const neighbors = (x > 0 ? selected[pixel - 1] : 0) +
+      (x < width - 1 ? selected[pixel + 1] : 0) +
+      (pixel >= width ? selected[pixel - width] : 0) +
+      (pixel < selected.length - width ? selected[pixel + width] : 0);
+    // Fade just inside the cutout so old clothing and the background stay out of the layer.
+    data[pixel * 4 + 3] *= 0.5 + neighbors / 8;
+  }
+}
+
 /** Original photo pixels to draw over a garment where bare forearms and hands are visible. */
 export function getVisibleArmLayer(
   person: Pick<PhotoParse, "image" | "human" | "pose">,
-  { torsoOnly = false } = {},
+  { torsoOnly = false, preserveCrossedArmEdges = false } = {},
 ): RGBAImage | null {
   const { image, human, pose } = person;
   const { width, height, data } = image;
@@ -686,6 +703,7 @@ export function getVisibleArmLayer(
   if (!body) return null;
 
   const torso = torsoOnly ? bodyTorsoZone(body) : null;
+  const keepArmEdges = torsoOnly && preserveCrossedArmEdges;
   const acrossTorso = { x: body.down.y, y: -body.down.x };
   const forearms = Object.values(body.arms).flatMap((arm) => {
     const { shoulder, elbow, wrist } = arm;
@@ -700,8 +718,11 @@ export function getVisibleArmLayer(
       const inward = dot(direction, acrossTorso) * (arm === body.arms.left ? 1 : -1);
       const alongTorso = Math.abs(dot(direction, body.down));
       if (inward < Math.max(radius, alongTorso / 2)) return [];
+      // Check whether the forearm crosses the torso without using the torso outline to crop it.
+      if (keepArmEdges && ![elbow, mid(elbow, wrist), wrist].some(torso.contains)) return [];
     }
-    return [{ shoulder, elbow, wrist, direction, radius }];
+    const elbowMargin = keepArmEdges ? radius * 0.35 : 0;
+    return [{ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow: elbowMargin * length }];
   });
 
   const handRadius = body.shoulderWidth * 0.12;
@@ -716,13 +737,13 @@ export function getVisibleArmLayer(
     const offset = pixel * 4;
     if (human[pixel] !== HUMAN_BODY_SKIN || data[offset + 3] === 0) continue;
     const point = { x: pixel % width, y: Math.floor(pixel / width) };
-    if (torso && !torso.contains(point)) continue;
+    if (torso && !keepArmEdges && !torso.contains(point)) continue;
     const onArm = hands.some((hand) => len(sub(point, hand)) <= handRadius) ||
-      forearms.some(({ shoulder, elbow, wrist, direction, radius }) => {
-        // At the elbow, prefer the closer bone so the upper arm does not bleed into this layer.
-        if (dot(sub(point, elbow), direction) < 0) return false;
+      forearms.some(({ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow }) => {
+        // Keep a small round edge at a crossed elbow while excluding the rest of the upper arm.
+        if (dot(sub(point, elbow), direction) < -beforeElbow) return false;
         const distance = segmentDistance(point, elbow, wrist);
-        return distance <= radius && distance <= segmentDistance(point, shoulder, elbow);
+        return distance <= radius && distance <= segmentDistance(point, shoulder, elbow) + elbowMargin;
       });
     if (!onArm) continue;
 
@@ -732,7 +753,9 @@ export function getVisibleArmLayer(
     layer[offset + 3] = data[offset + 3];
     hasVisibleSkin = true;
   }
-  return hasVisibleSkin ? { data: layer, width, height } : null;
+  if (!hasVisibleSkin) return null;
+  if (keepArmEdges) softenArmEdges(layer, width, height);
+  return { data: layer, width, height };
 }
 
 // Where the body is under the clothes, roughly: the torso between shoulders and hips, and the limbs as
