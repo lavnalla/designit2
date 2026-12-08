@@ -1,5 +1,6 @@
 import type { GarmentKind } from "./schema";
 import type { PreparedGarment } from "./garmentCv";
+import { refineProductMatte } from "./productMatte";
 
 export function copyPaintedOpenings(parts: Uint8ClampedArray): Uint8Array | null {
   const mask = new Uint8Array(parts.length / 4); let count = 0;
@@ -78,6 +79,7 @@ export async function prepareGarmentAsset(src: string, maskSrc: string | null, k
             tc.drawImage(canvas, 0, 0, tw, th); tc.globalCompositeOperation = "source-over";
           }
           const pixels = tc.getImageData(0, 0, tw, th);
+          if (removeBackground && !sourceHasAlpha) refineProductMatte(pixels.data, tw, th);
           if (openings) {
             // An explicitly painted opening is intentional, unlike an automatically guessed curve.
             for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {

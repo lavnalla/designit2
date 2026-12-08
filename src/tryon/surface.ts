@@ -1,6 +1,6 @@
 import { keepWarpTrianglesOpen } from "../lib/shirtLandmarkFit";
 import { fabricVertexWeights, fitMesh, type FabricRegion } from "./meshFit";
-import type { BodyFrame, FitSettings, GarmentProfile } from "./schema";
+import { visibleJoint, type BodyFrame, type FitSettings, type GarmentProfile } from "./schema";
 
 export function visibleFabricTriangles(profile: GarmentProfile, parts: Uint8ClampedArray | undefined, uv: ArrayLike<number>, triangles: ArrayLike<number>) {
   if (!parts) return Array.from(triangles);
@@ -20,17 +20,25 @@ export function fitGarmentSurface(profile: GarmentProfile, body: BodyFrame, uv: 
   weights = fabricVertexWeights(profile, parts, uv), active = visibleFabricTriangles(profile, parts, uv, triangles)) {
   const baseline = fitMesh({ ...profile, neckline: null }, body, uv, triangles, parts, settings, "body");
   if ("reason" in baseline) return baseline;
-  const names: FabricRegion[] = ["body", "sleeveLeft", "sleeveRight", "collar"];
+  const names: FabricRegion[] = ["body", "sleeveLeft", "sleeveRight"];
   const needed = new Set(weights.regions);
-  const fits = names.map((name, index) => index === 0 || needed.has(index) ? fitMesh(profile, body, uv, triangles, parts, settings, name) : baseline);
-  const vertices = baseline.vertices.slice();
+  const swap = (visibleJoint(body, 11)?.x ?? 1) > (visibleJoint(body, 12)?.x ?? 0);
+  const armReady = [true, Boolean(visibleJoint(body, swap ? 14 : 13) || visibleJoint(body, swap ? 16 : 15)), Boolean(visibleJoint(body, swap ? 13 : 14) || visibleJoint(body, swap ? 15 : 16))];
+  const fits = names.map((name, index) => index === 0 || (needed.has(index) && armReady[index]) ? fitMesh(profile, body, uv, triangles, parts, settings, name) : baseline);
   const torso = fits[0];
-  if (!("reason" in torso)) vertices.set(torso.vertices);
+  const reference = "reason" in torso ? baseline.vertices.slice() : torso.vertices.slice();
+  const neckStrength = keepWarpTrianglesOpen(baseline.vertices, reference, active);
+  const vertices = reference.slice();
   for (let i = 0; i < uv.length / 2; i++) {
+    if (weights.regions[i] !== 1 && weights.regions[i] !== 2) continue;
+    if (!armReady[weights.regions[i]]) continue;
     const fit = fits[weights.regions[i]];
     if (!fit || "reason" in fit) continue;
     for (let axis = 0; axis < 3; axis++) vertices[i * 3 + axis] += (fit.vertices[i * 3 + axis] - vertices[i * 3 + axis]) * weights.weights[i];
   }
-  const strength = keepWarpTrianglesOpen(baseline.vertices, vertices, active);
-  return { vertices, strength, status: ("reason" in torso ? baseline.status : torso.status) + (strength < 0.98 ? ". Articulation limited to keep the fabric surface continuous" : "") };
+  // Reduce unsafe sleeves toward the already fitted neck/torso, not toward the unwarped product.
+  // The original area budget is retained so two safety stages cannot compound into tiny triangles.
+  const strength = keepWarpTrianglesOpen(reference, vertices, active, baseline.vertices);
+  const pausedArm = (needed.has(1) && !armReady[1]) || (needed.has(2) && !armReady[2]);
+  return { vertices, strength, status: ("reason" in torso ? baseline.status : torso.status) + (pausedArm ? ". Some sleeve motion is paused: show the arm joints clearly" : "") + (neckStrength < 0.98 ? ". Neckline adjustment limited by fabric continuity" : "") + (strength < 0.98 ? ". Articulation limited to keep the fabric surface continuous" : "") };
 }

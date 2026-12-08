@@ -1,5 +1,7 @@
 import { findGarmentNeckPoints, measureGarmentPixels } from "../lib/garmentBounds";
 import type { GarmentKind, GarmentProfile, Point } from "./schema";
+import { refineProductMatte } from "./productMatte";
+import { frontCollarFromRegions, shoulderSeams, shortSleeveCuff } from "./garmentSeams";
 
 type CV = typeof import("@techstark/opencv-js");
 export type GarmentRequest = { width: number; height: number; rgba: Uint8ClampedArray; parts?: Uint8ClampedArray; kind: GarmentKind; removeBackground: boolean };
@@ -14,14 +16,16 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
   const n = w * h, rgba = input.rgba.slice(), warnings: string[] = [];
   const raw = new Uint8Array(n);
   const transparent = input.rgba.some((value, index) => index % 4 === 3 && value < 64);
-  const marked = (data: Uint8ClampedArray, k: number) => data[k + 3] >= 64 && (
-    (data[k] > 160 && data[k + 1] < 120) || (data[k + 1] > 160 && data[k + 2] < 120) || (data[k + 2] > 160 && data[k] < 120));
+  const marked = (data: Uint8ClampedArray, k: number) => data[k + 3] >= 64 &&
+    Math.max(data[k], data[k + 1], data[k + 2]) >= 100 &&
+    Math.max(data[k], data[k + 1], data[k + 2]) - Math.min(data[k], data[k + 1], data[k + 2]) >= 60;
+  const transparentParts = input.parts?.some((value, index) => index % 4 === 3 && value < 64);
   let painted = false;
   if (input.parts) for (let k = 0; k < input.parts.length && !painted; k += 4) painted = marked(input.parts, k);
   const disposable: { delete(): void }[] = [];
   const canonical = (pixels: Uint8ClampedArray, k: number): readonly number[] | null => {
     if (pixels[k + 3] < 8 || (pixels[k] > 220 && pixels[k + 1] < 40 && pixels[k + 2] > 220)) return null;
-    let best: readonly number[] | null = null, distance = 160 * 160;
+    let best: readonly number[] | null = null, distance = 210 * 210;
     for (const color of [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]]) {
       const score = (pixels[k] - color[0]) ** 2 + (pixels[k + 1] - color[1]) ** 2 + (pixels[k + 2] - color[2]) ** 2;
       if (score < distance) { distance = score; best = color; }
@@ -37,7 +41,7 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
       for (let i = 0; i < n; i++) {
         const k = i * 4, p = input.parts!;
         const opening = p[k] > 220 && p[k + 1] < 40 && p[k + 2] > 220;
-        raw[i] = marked(p, k) && !opening ? 255 : 0;
+        raw[i] = p[k + 3] >= 64 && (transparentParts || marked(p, k)) && !opening ? 255 : 0;
       }
       warnings.push("The saved region mask defines the cutout. Review it for missing fabric or retained background.");
     } else {
@@ -56,6 +60,9 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
     if (!transparent && !painted && input.removeBackground) {
       const kernel = keep(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3)));
       cv.morphologyEx(binary, cleaned, cv.MORPH_OPEN, kernel);
+    } else if (!transparent && painted && input.removeBackground) {
+      const kernel = keep(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3)));
+      cv.morphologyEx(binary, cleaned, cv.MORPH_CLOSE, kernel);
     } else binary.copyTo(cleaned);
     const contours = keep(new cv.MatVector()), hierarchy = keep(new cv.Mat());
     cv.findContours(cleaned, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
@@ -68,7 +75,7 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
     const mask = new Uint8Array(n), parts = new Uint8ClampedArray(n * 4);
     let left = w, top = h, right = 0, bottom = 0, count = 0;
     for (let i = 0; i < n; i++) {
-      mask[i] = raw[i] && components.data[i] ? 255 : 0;
+      mask[i] = cleaned.data[i] && components.data[i] ? 255 : 0;
       const p = i * 4;
       if (input.parts && input.parts[p] > 220 && input.parts[p + 1] < 40 && input.parts[p + 2] > 220 && input.parts[p + 3] >= 64) mask[i] = 0;
       if (!mask[i]) { rgba[p + 3] = 0; continue; }
@@ -88,6 +95,11 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
       parts.set(color ?? [0, 255, 0, 255], p);
     }
     if (count < n * 0.005) throw new Error("The cutout is too small. Correct the mask or use a tightly framed transparent garment image.");
+    if (input.removeBackground && !transparent) {
+      const refined = refineProductMatte(rgba, w, h);
+      if (refined.removed) warnings.push("Light background remnants were removed from the cutout edge. Review the result before fitting.");
+      for (let i = 0; i < n; i++) if (!rgba[i * 4 + 3]) { mask[i] = 0; parts[i * 4 + 3] = 0; }
+    }
     const geometryParts = parts.slice();
     for (let k = 0; k < geometryParts.length; k += 4) {
       // Collar/shoulder labels are real upper-body fabric. Excluding them moves the estimated shoulder
@@ -111,6 +123,8 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
       upper = shoulderRow;
       warnings.push("Garment upper anchors were estimated. Calibrate them in the garment preview before judging fit.");
     }
+    const seams = !lower ? shoulderSeams(parts, w, h) : null;
+    if (seams?.left && seams.right && seams.right.x - seams.left.x >= 0.12) upper = { left: seams.left, right: seams.right };
     const upperY = (upper.left.y + upper.right.y) / 2 * h;
     const hem = row(bottom - Math.max(1, height * 0.02));
     const waist = row(upperY + (bottom - upperY) * (input.kind === "dress" ? 0.38 : lower ? 0.15 : 0.8));
@@ -140,9 +154,12 @@ export function prepareGarment(cv: CV, input: GarmentRequest): PreparedGarment {
         if (curve.length === xs.length) neckline.curve = curve;
       }
     }
+    const frontCollar = !lower ? frontCollarFromRegions(parts, w, h, rgba) : null;
+    if (frontCollar) { neckline = frontCollar; warnings.push("A front collar opening was traced from the blue ring; its inner/back product fabric is hidden. Review the opening in calibration."); }
+    const span = (upper.right.x - upper.left.x) * w;
     const sleeves = lower ? { left: null, right: null } : {
-      left: measured.sleeves?.left ? { shoulder: normalize(measured.sleeves.left.shoulder), cuff: normalize(measured.sleeves.left.cuff) } : null,
-      right: measured.sleeves?.right ? { shoulder: normalize(measured.sleeves.right.shoulder), cuff: normalize(measured.sleeves.right.cuff) } : null,
+      left: measured.sleeves?.left ? { shoulder: upper.left, cuff: shortSleeveCuff(parts, w, h, "left", span) ?? normalize(measured.sleeves.left.cuff) } : null,
+      right: measured.sleeves?.right ? { shoulder: upper.right, cuff: shortSleeveCuff(parts, w, h, "right", span) ?? normalize(measured.sleeves.right.cuff) } : null,
     };
     if (!lower && !sleeves.left && !sleeves.right) warnings.push("No painted sleeves found. Paint sleeve regions to make them follow arm bends.");
     let crotch: Point | null = null;

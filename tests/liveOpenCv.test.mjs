@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {prepareGarment} from '../src/tryon/garmentCv.ts';
 import {readGarmentProfile} from '../src/tryon/schema.ts';
+import {refineProductMatte,padTransparentColors} from '../src/tryon/productMatte.ts';
+import {frontCollarFromRegions,shoulderSeams,shortSleeveCuff} from '../src/tryon/garmentSeams.ts';
+import {applyNeckOpening} from '../src/tryon/neck.ts';
 const {cv}=await new Promise(resolve=>createRequire(import.meta.url)('@techstark/opencv-js').then(cv=>resolve({cv})));
 function fixture(kind='top'){
  const width=100,height=140,rgba=new Uint8ClampedArray(width*height*4),parts=new Uint8ClampedArray(rgba.length);
@@ -32,7 +35,7 @@ test('a painted neck opening clears source alpha without deleting the collar rim
  const input=fixture();input.parts.set([255,0,255,255],(30*100+50)*4);
  const output=prepareGarment(cv,input);
  assert.equal(output.rgba[(30*100+50)*4+3],0);
- assert.equal(output.rgba[(30*100+51)*4+3],255);
+ assert.ok(output.rgba[(30*100+51)*4+3]>=192);
 });
 
 test('empty/malformed silhouettes fail explicitly and repeated operations release Mats',()=>{
@@ -98,4 +101,46 @@ test('painted collar and shoulder details contribute to upper garment geometry r
  const out=prepareGarment(cv,input);
  assert.ok(out.profile.upper.left.x<=.26);
  assert.ok(out.profile.upper.right.x>=.73);
+});
+
+test('blended red/green mask boundaries remain fabric rather than becoming seam holes',()=>{
+ const input=fixture();
+ for(let y=20;y<120;y++){input.parts.set([255,0,0,255],(y*100+35)*4);input.parts.set([127,128,0,255],(y*100+36)*4);}
+ const out=prepareGarment(cv,input);assert.equal(out.rgba[(70*100+36)*4+3],255);
+});
+
+test('colour-guided matte removes connected white product fringes and preserves green fabric',()=>{
+ const w=40,h=60,pixels=new Uint8ClampedArray(w*h*4);
+ for(let y=5;y<55;y++)for(let x=5;x<35;x++)pixels.set([55,110,40,255],(y*w+x)*4);
+ for(let y=5;y<55;y++)for(let x=3;x<5;x++)pixels.set([245,245,245,255],(y*w+x)*4);
+ const result=refineProductMatte(pixels,w,h);
+ assert.ok(result.removed>=100);assert.equal(pixels[(30*w+4)*4+3],0);assert.equal(pixels[(30*w+20)*4+3],255);
+ const alpha=pixels.filter((_,i)=>i%4===3);padTransparentColors(pixels,w,h);
+ assert.deepEqual(pixels.filter((_,i)=>i%4===3),alpha);assert.deepEqual([...pixels.slice((30*w+4)*4,(30*w+4)*4+3)],[55,110,40]);
+});
+
+test('bright neutral fabric is excluded from automatic neutral-edge removal',()=>{
+ const pixels=new Uint8ClampedArray(30*40*4);
+ for(let y=4;y<36;y++)for(let x=4;x<26;x++)pixels.set([235,235,235,255],(y*30+x)*4);
+ const original=pixels.slice();assert.equal(refineProductMatte(pixels,30,40).removed,0);assert.deepEqual(pixels,original);
+});
+
+test('a closed blue collar traces the front rim and clears green-labelled inner/back fabric',()=>{
+ const w=160,h=180,parts=new Uint8ClampedArray(w*h*4);
+ for(let y=12;y<170;y++)for(let x=20;x<140;x++)parts.set([0,255,0,255],(y*w+x)*4);
+ for(let y=10;y<65;y++)for(let x=40;x<120;x++){const r=((x-80)/30)**2+((y-35)/18)**2;if(r>.5&&r<1.3)parts.set([0,0,255,255],(y*w+x)*4);}
+ const neck=frontCollarFromRegions(parts,w,h);assert.ok(neck?.cutOpening);assert.ok(neck.front.y>40/h);
+ const out=applyNeckOpening(parts,w,h,neck);assert.equal(out[(35*w+80)*4+3],0);assert.equal(out[(70*w+80)*4+3],255);
+ for(let i=1;i<neck.curve.length;i++)assert.ok(neck.curve[i].x>neck.curve[i-1].x);
+ const stripe=new Uint8ClampedArray(w*h*4);for(let y=20;y<30;y++)for(let x=40;x<120;x++)stripe.set([0,0,255,255],(y*w+x)*4);
+ assert.equal(frontCollarFromRegions(stripe,w,h),null);
+});
+
+test('source shoulders come from sleeve/body contacts rather than the inner top torso band',()=>{
+ const w=160,h=180,p=new Uint8ClampedArray(w*h*4);
+ for(let y=35;y<170;y++)for(let x=31;x<130;x++)p.set([0,255,0,255],(y*w+x)*4);
+ for(let y=30;y<90;y++)for(let x=10;x<151;x++)if(x<31||x>=130)p.set([255,0,0,255],(y*w+x)*4);
+ const seams=shoulderSeams(p,w,h);assert.ok(seams.left.x<.22&&seams.right.x>.78);assert.ok(seams.left.y<.25);
+ const cuff=shortSleeveCuff(p,w,h,'left',100);assert.ok(cuff.x<seams.left.x&&cuff.y>seams.left.y);
+ assert.equal(shortSleeveCuff(p,w,h,'left',40),null);
 });

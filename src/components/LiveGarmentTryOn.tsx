@@ -10,6 +10,7 @@ import { DEFAULT_FIT, defaultHem, readBodyJson, readGarmentProfile, type BodyFra
 import type { PreparedGarment } from "../tryon/garmentCv";
 import { captureDisplayFrame, composeForeground, type DisplayFrame } from "../tryon/frameComposite";
 import type { OcclusionMode } from "../tryon/occlusion";
+import { applyNeckOpening } from "../tryon/neck";
 
 type Source = "webcam" | "photo" | "video";
 type Asset = { src: string; name: string };
@@ -361,8 +362,8 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
           <label><input type="checkbox" checked={removeBackground} onChange={(event) => setRemoveBackground(event.target.checked)} /> Remove opaque background</label>
           <button className={action} type="button" disabled={!garmentSrc || preparing} onClick={() => setPrepareEpoch((n) => n + 1)}>Reprocess garment</button>
         </div>
-        <label className="mt-3 block text-sm">Import saved region mask (optional PNG)<input aria-label="Import region mask" className={input} type="file" accept="image/png" disabled={!garmentSrc} onChange={fileChange((file) => {
-          if (file.type !== "image/png" || file.size > 20 * 1024 * 1024) { setGarmentError("Choose a region-mask PNG smaller than 20 MB."); return; }
+        <label className="mt-3 block text-sm">Import saved region mask (PNG / WebP)<input aria-label="Import region mask" className={input} type="file" accept="image/png,image/webp" disabled={!garmentSrc} onChange={fileChange((file) => {
+          if (!["image/png", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) { setGarmentError("Choose a region-mask PNG or WebP smaller than 20 MB."); return; }
           const url = URL.createObjectURL(file); urlsRef.current.add(url); if (garmentSrc) setLocalMask({ garment: garmentSrc, src: url });
         })} /></label>
         {preparing && <p role="status" className="mt-2">OpenCV is preparing the cutout and garment geometry…</p>}
@@ -456,10 +457,10 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
       <details className="rounded-xl border border-stone-300 p-4"><summary className="cursor-pointer font-semibold">Landmark JSON import / export</summary>
         <p className="my-2 text-sm">The worker sends versioned body-frame JSON directly to the mesh. Downloads preserve the same unmirrored coordinates. Import only JSON from the matching photo/garment and crop.</p>
         <div className="flex flex-wrap gap-3"><button className={action} disabled={!lastFrame} onClick={() => lastFrame && downloadJson(lastFrame, "body-frame.json")}>Download body JSON</button><button className={action} disabled={!profile} onClick={() => profile && downloadJson(profile, "garment-anchors.json")}>Download garment JSON</button>
-          <button className={action} disabled={!prepared} onClick={() => prepared && downloadPixels(prepared.parts, prepared.profile.image.width, prepared.profile.image.height, "garment-regions.png")}>Download region mask</button>
+          <button className={action} disabled={!prepared} onClick={() => prepared && downloadPixels(profile?.neckline?.cutOpening ? applyNeckOpening(prepared.parts, prepared.profile.image.width, prepared.profile.image.height, profile.neckline) : prepared.parts, prepared.profile.image.width, prepared.profile.image.height, "garment-regions.png")}>Download region mask</button>
           <button className={action} disabled={!prepared} onClick={() => {
             if (!prepared || !profile) return; const texture = prepared.texture ?? { ...profile.image, rgba: prepared.rgba };
-            downloadPixels(texture.rgba, texture.width, texture.height, "garment-cutout.png");
+            downloadPixels(profile.neckline?.cutOpening ? applyNeckOpening(texture.rgba, texture.width, texture.height, profile.neckline) : texture.rgba, texture.width, texture.height, "garment-cutout.png");
           }}>Download cutout PNG</button>
         </div>
         <label className="my-3 block">Import body JSON (photo only)<input aria-label="Import body JSON" className={input} type="file" accept=".json,application/json" disabled={source !== "photo" || !photo} onChange={fileChange((file) => void importJson(file, "body"))} /></label>

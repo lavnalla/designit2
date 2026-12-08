@@ -57,9 +57,11 @@ export function measureBodyNeck(pose: BodyLandmark[], anchors: BodyAnchors, huma
   const last = rows.slice(-Math.max(2, Math.round(span * 0.035)));
   const median = (values: number[]) => values.sort((x, y) => x - y)[Math.floor(values.length / 2)];
   const left = median(last.map((r) => r.left)), right = median(last.map((r) => r.right)), y = median(last.map((r) => r.y));
-  const width = right - left;
+  // The old width*0.18 offset extended the opening BELOW observed neck skin, exposing the person's
+  // original shirt inside the replacement collar. Use the lowest observed centre-skin row instead.
+  const frontY = Math.min(h - 1, Math.max(...rows.map((r) => r.y)) + 1);
   return { left: { x: left / w, y: y / h }, right: { x: right / w, y: y / h },
-    front: { x: (left + right) / (2 * w), y: Math.min(1, (y + width * 0.18) / h) }, confidence: last.reduce((n, r) => n + r.confidence, 0) / last.length };
+    front: { x: (left + right) / (2 * w), y: frontY / h }, confidence: last.reduce((n, r) => n + r.confidence, 0) / last.length };
 }
 
 /** Reveal the opening defined by an explicitly calibrated/detected source neckline, preserving the rim. */

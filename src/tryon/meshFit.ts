@@ -1,6 +1,6 @@
 import { keepWarpTrianglesOpen, warpLandmarkSleevePoint } from "../lib/shirtLandmarkFit";
 import { DEFAULT_FIT, visibleJoint, type BodyFrame, type FitSettings, type GarmentProfile, type Point } from "./schema";
-import { necklineSlope, necklineY } from "./neck";
+import { necklineY } from "./neck";
 import { keepFabricArea3D } from "./fabricWarp";
 
 type Pair = { left: Point; right: Point };
@@ -211,38 +211,38 @@ export function fitMesh(profile: GarmentProfile, body: BodyFrame, uvs: ArrayLike
   if (sourceNeck && !targetNeck) { partial = true; notes.push("Neck skin not reliably visible; collar wrap is paused"); }
   const warpNeck = (p: Point, mapped: Point) => {
     if (!sourceNeck || !targetNeck) return { point: mapped, depth: 0 };
-    const sx = p.x / gw, sy = p.y / gh, span = sourceNeck.right.x - sourceNeck.left.x;
-    const u = (sx - sourceNeck.left.x) / span;
-    if (u < -0.35 || u > 1.35) return { point: mapped, depth: 0 };
-    const at = sourceNeck.left.x + clamp(u) * span;
-    const sourceCurveY = necklineY(sourceNeck, at), sourceSlope = necklineSlope(sourceNeck, at, gw, gh);
-    const normalDistance = (sy - sourceCurveY) * gh / Math.hypot(1, sourceSlope);
-    // Limit influence by vertical source distance. A steep traced sidewall must not turn the
-    // entire chest into a collar merely because its distance normal to that sidewall is small.
-    const vertical = (sy - sourceCurveY) * gh / (span * gw);
-    const projectedX = sx + (sy - sourceCurveY) * gh / gw * sourceSlope / (1 + sourceSlope ** 2);
-    const t = clamp((projectedX - sourceNeck.left.x) / span);
-    if (vertical < -0.25 || vertical > 0.45) return { point: mapped, depth: 0 };
-    const horizontal = u < 0 ? 1 - smooth(-u / 0.35) : u > 1 ? 1 - smooth((u - 1) / 0.35) : 1;
-    // Shoulder anchors must remain pinned while the inner neckline deforms independently.
-    const shoulderDistance = Math.min(len(sub(p, sourceUpper.left)), len(sub(p, sourceUpper.right))) / (span * gw);
-    const weight = horizontal * Math.exp(-Math.pow(vertical / 0.15, 2)) * smooth(shoulderDistance / 0.35);
-    const targetCenter = (targetNeck.left.x + targetNeck.right.x) / 2;
+    const sx = p.x / gw, span = sourceNeck.right.x - sourceNeck.left.x;
+    if (p.x <= sourceUpper.left.x || p.x >= sourceUpper.right.x) return { point: mapped, depth: 0 };
+    const center = (targetNeck.left.x + targetNeck.right.x) / 2;
     const targetSpan = (targetNeck.right.x - targetNeck.left.x) * (settings.neckEase ?? 1.08);
     const sourceDip = (sourceNeck.front.y - (sourceNeck.left.y + sourceNeck.right.y) / 2) * gh / (span * gw);
     const target = {
-      left: { x: targetCenter - targetSpan / 2, y: targetNeck.left.y },
-      right: { x: targetCenter + targetSpan / 2, y: targetNeck.right.y },
-      front: { x: targetCenter, y: sourceNeck.fit === "preserve" ? Math.max(targetNeck.front.y, (targetNeck.left.y + targetNeck.right.y) / 2 + sourceDip * targetSpan * pw / ph) : targetNeck.front.y },
+      left: { x: center - targetSpan / 2, y: targetNeck.left.y }, right: { x: center + targetSpan / 2, y: targetNeck.right.y },
+      front: { x: center, y: sourceNeck.fit === "preserve" ? Math.max(targetNeck.front.y, (targetNeck.left.y + targetNeck.right.y) / 2 + sourceDip * targetSpan * pw / ph) : targetNeck.front.y },
     };
-    const reference = rowMap({ x: at * gw, y: sourceCurveY * gh });
-    const destination = { x: (target.left.x + t * targetSpan) * pw, y: necklineY(target, target.left.x + t * targetSpan) * ph };
-    const targetSlope = necklineSlope(target, target.left.x + t * targetSpan, pw, ph);
-    const targetScale = targetSpan * pw / (span * gw), normalLength = normalDistance * targetScale;
-    const fitted = { x: destination.x - targetSlope / Math.hypot(1, targetSlope) * normalLength,
-      y: destination.y + normalLength / Math.hypot(1, targetSlope) };
-    const depth = Math.sin(t * Math.PI) ** 2 * Math.exp(-Math.pow(vertical / 0.25, 2)) * targetSpan * 0.32 * (settings.collarDepth ?? 0.65);
-    return { point: u >= 0 && u <= 1 ? mix(mapped, fitted, weight) : add(mapped, mul(sub(destination, reference), weight)), depth: depth * horizontal };
+    let sourceTop: number, top: Point;
+    if (sx < sourceNeck.left.x) {
+      const t = (p.x - sourceUpper.left.x) / (sourceNeck.left.x * gw - sourceUpper.left.x);
+      sourceTop = sourceUpper.left.y + t * (sourceNeck.left.y * gh - sourceUpper.left.y); top = mix(root.left, px(target.left), t);
+    } else if (sx > sourceNeck.right.x) {
+      const t = (p.x - sourceNeck.right.x * gw) / (sourceUpper.right.x - sourceNeck.right.x * gw);
+      sourceTop = sourceNeck.right.y * gh + t * (sourceUpper.right.y - sourceNeck.right.y * gh); top = mix(px(target.right), root.right, t);
+    } else {
+      const t = (sx - sourceNeck.left.x) / span, x = target.left.x + t * targetSpan;
+      sourceTop = necklineY(sourceNeck, sx) * gh; top = { x: x * pw, y: necklineY(target, x) * ph };
+    }
+    const waistX = (p.x - sourceWaist.left.x) / Math.max(1, sourceWaist.right.x - sourceWaist.left.x);
+    const bottomY = sourceWaist.left.y + (sourceWaist.right.y - sourceWaist.left.y) * waistX;
+    if (bottomY <= sourceTop + 1) return { point: mapped, depth: 0 };
+    const v = (p.y - sourceTop) / (bottomY - sourceTop);
+    if (v >= 1) return { point: mapped, depth: 0 };
+    // Reparameterize the WHOLE upper fabric strip from the source boundary to the waist. A local
+    // displacement bump compresses/inverts the next row when the front rim moves toward the chin.
+    const bottom = rowMap({ x: p.x, y: bottomY }), fitted = mix(top, bottom, v);
+    const sideFade = smooth(Math.min(p.x - sourceUpper.left.x, sourceUpper.right.x - p.x) / (sourceWidth * 0.06));
+    const u = clamp((sx - sourceNeck.left.x) / span);
+    const depth = Math.sin(u * Math.PI) ** 2 * Math.exp(-Math.pow(v / 0.08, 2)) * targetSpan * 0.1 * (settings.collarDepth ?? 0.65);
+    return { point: mix(mapped, fitted, sideFade), depth };
   };
   const finish = (p: Point) => {
     const relative = sub(p, rootCenter);

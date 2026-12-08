@@ -23,6 +23,7 @@ function garment(){return readGarmentProfile({schema:'designit.garment',version:
 test('neck targets come from visible high-confidence skin, and disappear when covered',()=>{
  const p=person();assert.ok(p.body.neck);assert.ok(p.body.neck.left.x<.5&&p.body.neck.right.x>.5);
  assert.ok(p.body.neck.front.y>p.body.neck.left.y);
+ assert.ok(p.body.neck.front.y<=80/300,'The front collar target must stop at visible neck skin, not a guessed dip onto the original shirt');
  const hidden=p.human.slice();for(let i=0;i<hidden.length;i++)if(hidden[i]===2)hidden[i]=4;
  assert.equal(measureBodyNeck(p.pose,p.body.anchors,hidden,200,300,p.confidence),null);
  assert.equal(measureBodyNeck(p.pose,p.body.anchors,p.human,200,300,new Uint8Array(200*300)),null);
@@ -129,9 +130,9 @@ test('resting arms are excluded from the waist measurement and crossed arms inva
  assert.deepEqual(waistWithoutArms(a,p.pose,200,300),{left:null,right:null});
 });
 
-test('collar influence stays local even at a steep traced neckline sidewall',()=>{
+test('the upper collar map joins the unchanged waist at a steep traced neckline sidewall',()=>{
  const p=person(),g=garment();g.neckline={...g.neckline,curve:[{x:.4,y:.2},{x:.42,y:.27},{x:.5,y:.28},{x:.58,y:.27},{x:.6,y:.2}]};
- const uv=new Float32Array([.42,.45]);
+ const uv=new Float32Array([.42,.4]);
  const withNeck=fitMesh(g,p.body,uv,[],undefined,DEFAULT_FIT,'body');
  const flat=fitMesh({...g,neckline:null},p.body,uv,[],undefined,DEFAULT_FIT,'body');
  assert.ok(!('reason'in withNeck)&&!('reason'in flat));
@@ -159,7 +160,10 @@ test('the assembled visible surface cannot invert at part boundaries even with c
   const p=person();p.body.pose[14]={x,y,z,visibility:.99};p.body.pose[16]={x:.9,y:.3,z:-.4,visibility:.99};
   const baseline=fitMesh({...g,neckline:null},p.body,uv,indices,parts,DEFAULT_FIT,'body');
   const fit=fitGarmentSurface(g,p.body,uv,indices,parts,DEFAULT_FIT);
+  const noSleeves=fitGarmentSurface({...g,sleeves:{left:null,right:null}},p.body,uv,indices,parts,DEFAULT_FIT);
   assert.ok(!('reason'in fit)&&!('reason'in baseline));assert.ok([...fit.vertices].every(Number.isFinite));
+  let nearest=0,error=Infinity;for(let j=0;j<uv.length/2;j++){const d=Math.abs(uv[j*2]-.5)+Math.abs(uv[j*2+1]-.72);if(d<error){error=d;nearest=j;}}
+  assert.ok(!('reason'in noSleeves));assert.ok(Math.abs(fit.vertices[nearest*3+1]-noSleeves.vertices[nearest*3+1])<1e-5,'A sleeve safety limit must not reset the fitted front neckline');
   for(let i=0;i<active.length;i+=3){const[a,b,c]=active.slice(i,i+3);assert.ok(area(fit.vertices,a,b,c)/area(baseline.vertices,a,b,c)>=.039);}
  }
  geometry.dispose();

@@ -6,7 +6,7 @@ import { waistWithoutArms } from "./bodyMeasurements";
 export type Point = { x: number; y: number };
 export type BodyLandmark = Landmark & { z?: number };
 export type Neckline = { left: Point; right: Point; front: Point; curve?: Point[] };
-export type GarmentNeckline = Neckline & { fit?: "neck" | "preserve" };
+export type GarmentNeckline = Neckline & { fit?: "neck" | "preserve"; cutOpening?: boolean };
 export type BodyNeck = Neckline & { confidence: number };
 export type GarmentKind = "top" | "dress" | "skirt" | "pants";
 export type HemTarget = "hip" | "knee" | "ankle";
@@ -166,6 +166,10 @@ export function readGarmentProfile(value: unknown): GarmentProfile {
     if (front.x <= sides.left.x || front.x >= sides.right.x || front.y < Math.min(sides.left.y, sides.right.y) || front.y > (hem.left.y + hem.right.y) / 2) throw new Error("Neckline front must lie between and below its sides, above the hem.");
     if (value.neckline.fit !== undefined && value.neckline.fit !== "neck" && value.neckline.fit !== "preserve") throw new Error("Invalid neckline fit mode.");
     neckline = { ...sides, front, ...(value.neckline.fit !== undefined ? { fit: value.neckline.fit } : {}) };
+    if (value.neckline.cutOpening !== undefined) {
+      if (typeof value.neckline.cutOpening !== "boolean") throw new Error("Invalid neck opening flag.");
+      neckline.cutOpening = value.neckline.cutOpening;
+    }
     if (value.neckline.curve !== undefined) {
       if (!Array.isArray(value.neckline.curve) || value.neckline.curve.length < 3 || value.neckline.curve.length > 128) throw new Error("Invalid source neckline curve.");
       const curve = value.neckline.curve.map(point);

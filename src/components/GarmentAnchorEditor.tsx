@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element -- Local cutout preview shares exact pixel coordinates with anchor JSON. */
 import { useState } from "react";
 import { readGarmentProfile, type GarmentProfile, type Point } from "../tryon/schema";
-import { defaultNeckline } from "../tryon/neck";
+import { defaultNeckline, necklineY } from "../tryon/neck";
 
 type AnchorName = "upper.left" | "upper.right" | "waist.left" | "waist.right" | "hem.left" | "hem.right" | "crotch" | "sleeves.left.cuff" | "sleeves.right.cuff" | "neckline.left" | "neckline.right" | "neckline.front";
 const names: AnchorName[] = ["upper.left", "upper.right", "waist.left", "waist.right", "hem.left", "hem.right", "crotch", "sleeves.left.cuff", "sleeves.right.cuff", "neckline.left", "neckline.right", "neckline.front"];
@@ -42,7 +42,8 @@ export default function GarmentAnchorEditor({ profile, preview, onChange }: { pr
       <summary className="cursor-pointer font-semibold">Calibrate garment anchors</summary>
       <p className="my-2 text-sm">Choose an anchor, then click its position on the garment or enter normalized coordinates. Upper anchors are shoulder seams for tops/dresses and waistband edges for skirts/pants.</p>
       {(profile.kind === "top" || profile.kind === "dress") && <>
-        <p className="my-2 text-sm">Neckline points mark the two ends and the lowest/front edge of the opening. Fabric above that curve is cleared to reveal the neck. Calibrate these separately from the shoulders.</p>
+        <p className="my-2 text-sm">Mark the front inner rim, rather than the product photo’s back collar. Enable the opening cutout to hide the fabric above that curve.</p>
+        {profile.neckline && <label className="block"><input type="checkbox" checked={profile.neckline.cutOpening ?? false} onChange={(event) => onChange({ ...profile, neckline: { ...profile.neckline!, cutOpening: event.target.checked } })} /> Cut out neck opening</label>}
         <button type="button" className="my-2 min-h-11 rounded border px-3 py-2" onClick={() => {
           try { onChange(readGarmentProfile({ ...profile, neckline: profile.neckline ? null : defaultNeckline(profile.upper, profile.image) })); setSelected(profile.neckline ? "upper.left" : "neckline.front"); setError(null); }
           catch (reason) { setError(reason instanceof Error ? reason.message : "Could not initialize the neckline."); }
@@ -62,6 +63,11 @@ export default function GarmentAnchorEditor({ profile, preview, onChange }: { pr
           const rect = event.currentTarget.getBoundingClientRect();
           if (rect.width && rect.height) update({ x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) });
         }}>
+          {profile.neckline && (() => {
+            const neck = profile.neckline;
+            const curve = Array.from({ length: 41 }, (_, i) => { const x = neck.left.x + (neck.right.x - neck.left.x) * i / 40; return `${x * 100},${necklineY(neck, x) * 100}`; }).join(" ");
+            return <polygon points={`${neck.left.x * 100},0 ${curve} ${neck.right.x * 100},0`} fill={neck.cutOpening ? "#f5f5f4" : "none"} stroke="#c2410c" strokeWidth={0.3} />;
+          })()}
           {names.map((name) => { const p = getPoint(profile, name); return p && <circle key={name} cx={p.x * 100} cy={p.y * 100} r={name === selected ? 2 : 1.2} fill={name === selected ? "#c2410c" : "#166534"} stroke="white" strokeWidth={0.4} />; })}
         </svg>
       </div>

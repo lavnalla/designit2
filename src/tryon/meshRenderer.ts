@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { fabricVertexWeights } from "./meshFit";
 import { fitGarmentSurface, visibleFabricTriangles } from "./surface";
 import { DEFAULT_FIT, type BodyFrame, type FitSettings, type GarmentProfile } from "./schema";
+import { applyNeckOpening } from "./neck";
+import { padTransparentColors } from "./productMatte";
 
 /** One garment, one geometry and one color draw. Painted semantic boundaries never cut fabric. */
 export class GarmentMeshRenderer {
@@ -44,11 +46,12 @@ export class GarmentMeshRenderer {
     this.colorTexture?.dispose(); this.regionTexture?.dispose();
     // Preserve the supplied silhouette. A guessed neck curve or missing painted label must not erase
     // source pixels. Explicit openings belong in the user's cutout, not in the rendering material.
-    let pixels = rgba, tw = textureSize.width, th = textureSize.height;
+    let pixels = profile.neckline?.cutOpening ? applyNeckOpening(rgba, textureSize.width, textureSize.height, profile.neckline) : rgba.slice(), tw = textureSize.width, th = textureSize.height;
+    padTransparentColors(pixels, tw, th);
     const limit = this.renderer.capabilities.maxTextureSize;
     if (Math.max(tw, th) > limit) {
       const source = document.createElement("canvas"); source.width = tw; source.height = th;
-      const ctx = source.getContext("2d")!; const image = ctx.createImageData(tw, th); image.data.set(rgba); ctx.putImageData(image, 0, 0);
+      const ctx = source.getContext("2d")!; const image = ctx.createImageData(tw, th); image.data.set(pixels); ctx.putImageData(image, 0, 0);
       const scale = limit / Math.max(tw, th); tw = Math.round(tw * scale); th = Math.round(th * scale);
       const output = document.createElement("canvas"); output.width = tw; output.height = th;
       const out = output.getContext("2d")!; out.drawImage(source, 0, 0, tw, th); pixels = out.getImageData(0, 0, tw, th).data;
@@ -59,13 +62,13 @@ export class GarmentMeshRenderer {
     texture.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy()); texture.needsUpdate = true;
     this.colorTexture = texture; this.material.map = texture; this.material.needsUpdate = true;
     const { width, height } = profile.image;
-    const data = parts?.slice() ?? new Uint8ClampedArray(width * height * 4);
+    const data = parts ? (profile.neckline?.cutOpening ? applyNeckOpening(parts, width, height, profile.neckline) : parts.slice()) : new Uint8ClampedArray(width * height * 4);
     if (!parts) for (let i = 0; i < width * height; i++) data.set([0, 255, 0, 255], i * 4);
     const regionTexture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
     regionTexture.flipY = true; regionTexture.minFilter = THREE.NearestFilter; regionTexture.magFilter = THREE.NearestFilter; regionTexture.needsUpdate = true;
     this.regionTexture = regionTexture; this.regions.map = regionTexture; this.regions.needsUpdate = true;
-    this.profile = profile; this.parts = parts;
-    this.weights = fabricVertexWeights(profile, parts, this.geometry.attributes.uv.array);
+    this.profile = profile; this.parts = parts ? data : undefined;
+    this.weights = fabricVertexWeights(profile, this.parts, this.geometry.attributes.uv.array);
     this.triangles = visibleFabricTriangles({ ...profile, image: { width: tw, height: th } }, pixels, this.geometry.attributes.uv.array, this.geometry.index!.array);
     if (this.body) this.setBody(this.body, this.settings, this.expiresAt); else this.clear();
   }
