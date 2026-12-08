@@ -42,8 +42,9 @@ test("short and long sleeves follow their own arms while leaving the shoulder se
     const fit = getLandmarkShirtFit(person, preview, shirt);
     assertPoint(warpLandmarkSleevePoint(shoulders.left, fit.leftSleeve), shoulders.left);
     assertPoint(warpLandmarkSleevePoint(shoulders.right, fit.rightSleeve), shoulders.right);
-    // Left reaches beyond the elbow and bends toward the wrist. Right ends before the elbow.
-    assertPoint(warpLandmarkSleevePoint(shirt.sleeves.left.cuff, fit.leftSleeve), { x: 35, y: 50 });
+    // The 1.6 px shoulder lift puts the elbow 21.6 px from the seam in garment space.
+    // Left reaches beyond it and bends toward the wrist. Right ends before the elbow.
+    assertPoint(warpLandmarkSleevePoint(shirt.sleeves.left.cuff, fit.leftSleeve), { x: 33.4, y: 51.6 });
     assertPoint(warpLandmarkSleevePoint(shirt.sleeves.right.cuff, fit.rightSleeve), { x: 70, y: 55 });
   }
 });
@@ -51,7 +52,7 @@ test("short and long sleeves follow their own arms while leaving the shoulder se
 test("a visible wrist can guide its sleeve when the other arm is missing", () => {
   const person = readLandmarks({ wristLeft: { x: 0.3, y: 0.45 }, elbowLeft: null, elbowRight: null, wristRight: null });
   const fit = getLandmarkShirtFit(person, image, shirt);
-  assertPoint(warpLandmarkSleevePoint(shirt.sleeves.left.cuff, fit.leftSleeve), { x: 30, y: 45 });
+  assertPoint(warpLandmarkSleevePoint(shirt.sleeves.left.cuff, fit.leftSleeve), { x: 30, y: 46.6 });
   assert.equal(fit.rightSleeve, null);
   assert.equal(getLandmarkShirtFit(person, image, { ...shirt, sleeves: undefined }).leftSleeve, null);
 });
