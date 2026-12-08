@@ -5,7 +5,7 @@ import {
   cutOutNeckOpening,
   extractGarmentBounds, extractTorsoRowBoundaries,
   extractGarmentAnchorPoints, extractGarmentShapeProfiles,
-  extractGarmentVertexParts, measureGarmentCutout, measureGarmentMask,
+  extractGarmentVertexParts, getVisibleGarmentTriangles, measureGarmentCutout, measureGarmentMask,
 } from "../src/lib/garmentBounds.ts";
 
 // Pixel fixtures exercise the measurement algorithms without a browser dependency.
@@ -195,6 +195,31 @@ test("rejects opaque, empty, or too sparse cutouts", () => {
   for (const key of [opaque, empty, sparse]) {
     assert.equal(measureGarmentCutout(fixtures.get(key)), null);
   }
+});
+
+test("keeps triangles near visible fabric and skips transparent texture regions", () => {
+  const key = fixture(20, 20, ({ pixel }) => {
+    pixel(4, 2, [0, 0, 0, 255]); // One pixel outside the upper triangle.
+    pixel(5, 16, [0, 0, 0, 7]); // Too faint to affect fold protection.
+    pixel(14, 14, [0, 0, 0, 8]); // Inside the third triangle's bounding rectangle.
+  });
+  const uv = [
+    [5, 2], [7, 2], [5, 4],
+    [5, 16], [7, 16], [5, 18],
+    [12, 12], [15, 12], [12, 15],
+  ].flatMap(([x, y]) => [x / 20, 1 - y / 20]);
+  const triangles = Uint16Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+  assert.deepEqual(getVisibleGarmentTriangles(fixtures.get(key), uv, triangles), [0, 1, 2, 6, 7, 8]);
+  assert.equal(canvasReads, 1);
+});
+
+test("keeps every guard triangle if the garment pixels cannot be read", () => {
+  const key = fixture(20, 20, () => {});
+  globalThis.document.createElement = () => ({ getContext: () => null });
+  const triangles = Uint16Array.from([0, 1, 2]);
+
+  assert.deepEqual(getVisibleGarmentTriangles(fixtures.get(key), [0, 1, 1, 1, 0, 0], triangles), [0, 1, 2]);
 });
 
 test("neck opening paint clears only the marked texture alpha", () => {

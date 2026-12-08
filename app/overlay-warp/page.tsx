@@ -25,11 +25,9 @@ import {
 } from "../../src/lib/overlayWarp";
 import {
   getLandmarkShirtFit,
-  getSleeveRegionWeight,
-  getSleeveSpreadX,
   keepWarpTrianglesOpen,
   makeSleeveWeights,
-  warpLandmarkSleevePoint,
+  warpSleeveMesh,
 } from "../../src/lib/shirtLandmarkFit";
 import { getLandmarkWaistWeight, liftShirtShoulders } from "../../src/lib/shirtLandmarkTorso";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
@@ -40,6 +38,7 @@ import {
   cutOutNeckOpening,
   extractGarmentVertexParts,
   GARMENT_PART_INFO,
+  getVisibleGarmentTriangles,
   measureGarmentCutout,
   measureGarmentMask,
   type GarmentMeasurements,
@@ -109,6 +108,7 @@ export default function OverlayWarp() {
   const meshRef = useRef<THREE.Mesh | null>(null);
   //store the original, unwarped grid points so we can warp them again when the sliders change
   const originalRef = useRef<Float32Array | null>(null); //the grid's original, unwarped points
+  const visibleTrianglesRef = useRef(new WeakMap<THREE.PlaneGeometry, number[]>());
   const renderRef = useRef<() => void>(() => {}); //stores function used to redraw the scene
   const objectUrlsRef = useRef(new Set<string>());
   const imageRequestsRef = useRef({ person: 0, garment: 0 });
@@ -149,9 +149,11 @@ export default function OverlayWarp() {
   const [lengthWarp, setLengthWarp] = useState<LengthWarp>({ scale: 1 });
   const [hem, setHem] = useState(0);       //how much the bottom edge widens (negative = narrows)
   const [slope, setSlope] = useState(0);   //how much the shoulders droop toward the sleeves
-  const [sleeveStrength, setSleeveStrength] = useState(DEFAULT_SLEEVE_STRENGTH);
+  const [sleeveStrengthOverride, setSleeveStrength] = useState<number | null>(null);
   const [sleeveSpread, setSleeveSpread] = useState(DEFAULT_SLEEVE_SPREAD);
   const [landmarkFit, setLandmarkFit] = useState<ReturnType<typeof getLandmarkShirtFit> | null>(null);
+  const followsWrist = landmarkFit?.leftSleeve?.followsWrist || landmarkFit?.rightSleeve?.followsWrist;
+  const sleeveStrength = sleeveStrengthOverride ?? (followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH);
   const waist = waistOverride ?? landmarkFit?.waistNarrowing ?? 0;
   const waistPosition = waistPositionOverride ?? landmarkFit?.waistPosition ?? DEFAULT_WAIST_POSITION;
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
@@ -415,7 +417,7 @@ export default function OverlayWarp() {
     setLengthWarp({ scale: 1 });
     setHem(0);
     setSlope(0);
-    setSleeveStrength(DEFAULT_SLEEVE_STRENGTH);
+    setSleeveStrength(null);
     setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
@@ -639,41 +641,28 @@ export default function OverlayWarp() {
     const triangles = geometry.index?.array;
     if (triangles) keepWarpTrianglesOpen(original, torsoVertices, triangles);
 
-    // Fit sleeves as a second pass so their mask cannot stretch or reverse rows at the hem.
-    let finalVertices = sleeveWeights ? torsoVertices.slice() : torsoVertices;
-    if (sleeveWeights) {
-      const spreadPoints: { vertex: number; shoulderX: number; side: "left" | "right"; weight: number }[] = [];
-      for (let i = 0; i < pos.count; i++) {
-        if (sleeveWeights[i] === 0) continue;
-        const vertex = i * 3;
-        const source = { x: (original[vertex] + 0.5) * garmentWidth, y: (aspect / 2 - original[vertex + 1]) * garmentWidth };
-        const side = source.x < shirtCenterX ? "left" : "right";
-        const sleeve = side === "left" ? landmarkFit?.leftSleeve : landmarkFit?.rightSleeve;
-        if (!sleeve) continue;
-        const region = getSleeveRegionWeight(source, sleeve);
-        if (region === 0) continue;
-
-        if (sleeveStrength > 0) {
-          const weight = sleeveStrength * sleeveWeights[i] * region;
-          const moved = warpLandmarkSleevePoint(source, sleeve);
-          finalVertices[vertex] += weight * (moved.x / garmentWidth - 0.5 - torsoVertices[vertex]);
-          finalVertices[vertex + 1] += weight * (aspect / 2 - moved.y / garmentWidth - torsoVertices[vertex + 1]);
-        }
-        if (sleeveSpread < 1) {
-          const weight = region * (parts?.[i] === "arm" ? Math.max(0.75, sleeveWeights[i]) : sleeveWeights[i]);
-          spreadPoints.push({ vertex, shoulderX: sleeve.shoulder.x / garmentWidth - 0.5, side, weight });
-        }
+    // Fit each sleeve separately. A hard bend on one arm should not pull the other cuff away.
+    let finalVertices = torsoVertices;
+    if (sleeveWeights && parts && landmarkFit) {
+      const longSleeveWeights = followsWrist ? makeSleeveWeights(parts, columns, true) : sleeveWeights;
+      let visibleTriangles = visibleTrianglesRef.current.get(geometry);
+      if (followsWrist && triangles && !visibleTriangles) {
+        visibleTriangles = getVisibleGarmentTriangles(garment, geometry.attributes.uv.array, triangles);
+        visibleTrianglesRef.current.set(geometry, visibleTriangles);
       }
-      if (triangles) keepWarpTrianglesOpen(torsoVertices, finalVertices, triangles);
-
-      // Reduce the outward spread separately, even when the mesh limits the arm bend.
-      if (spreadPoints.length > 0) {
-        const narrower = finalVertices.slice();
-        for (const { vertex, shoulderX, side, weight } of spreadPoints) {
-          narrower[vertex] = getSleeveSpreadX(finalVertices[vertex], shoulderX, side, 1 - (1 - sleeveSpread) * weight);
-        }
-        if (triangles) keepWarpTrianglesOpen(finalVertices, narrower, triangles);
-        finalVertices = narrower;
+      const imageSize = { width: garmentWidth, height: garment.naturalHeight };
+      for (const side of ["left", "right"] as const) {
+        const sleeve = side === "left" ? landmarkFit.leftSleeve : landmarkFit.rightSleeve;
+        if (!sleeve) continue;
+        finalVertices = warpSleeveMesh(original, finalVertices, imageSize, sleeve, {
+          side,
+          centerX: shirtCenterX,
+          parts,
+          weights: sleeve.followsWrist ? longSleeveWeights : sleeveWeights,
+          strength: sleeveStrengthOverride ?? (sleeve.followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH),
+          spread: sleeveSpread,
+          triangles: sleeve.followsWrist ? visibleTriangles ?? triangles : triangles,
+        });
       }
     }
     (pos.array as Float32Array).set(finalVertices);
@@ -682,7 +671,7 @@ export default function OverlayWarp() {
     //show grid lines if the checkbox is checked, otherwise hide them
     (mesh.material as THREE.MeshBasicMaterial).wireframe = showGrid;
     renderRef.current();
-  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveSpread, showGrid, person, garment, measurements, landmarkFit]);
+  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveStrengthOverride, sleeveSpread, showGrid, person, garment, measurements, landmarkFit, followsWrist]);
 
   //helper function to create a slider input with a label
   // An image with large transparent margins can need a fit outside the
@@ -843,7 +832,7 @@ export default function OverlayWarp() {
         <>
           {slider("sleeve adjustment", sleeveStrength, setSleeveStrength, 0, 1, 0.05)}
           {slider("sleeve spread", sleeveSpread, setSleeveSpread, 0.55, 1, 0.05)}
-          <p>Lower sleeve spread to pull the outside edges in. Sleeve adjustment controls the bend.</p>
+          <p>Lower sleeve spread to narrow the sleeves. Sleeve adjustment controls how closely they follow the arms.</p>
         </>
       )}
       {slider(

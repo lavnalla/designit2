@@ -158,6 +158,54 @@ function readImagePixels(img: HTMLImageElement): GarmentMask {
   return { data, width, height };
 }
 
+/** Keep the mesh triangles that can draw visible garment fabric. */
+export function getVisibleGarmentTriangles(
+  image: HTMLImageElement,
+  uvCoordinates: ArrayLike<number>,
+  triangles: ArrayLike<number>,
+): number[] {
+  const allTriangles = Array.from(triangles);
+  if (!image.naturalWidth || !image.naturalHeight || !allTriangles.length || allTriangles.length % 3 !== 0) {
+    return allTriangles;
+  }
+
+  try {
+    const { data, width, height } = readImagePixels(image);
+    if (data.length !== width * height * 4) return allTriangles;
+
+    const containsFabric = (left: number, top: number, right: number, bottom: number) => {
+      for (let y = top; y <= bottom; y++) {
+        for (let x = left; x <= right; x++) {
+          if (data[(y * width + x) * 4 + 3] >= 8) return true;
+        }
+      }
+      return false;
+    };
+
+    const visible: number[] = [];
+    for (let i = 0; i < allTriangles.length; i += 3) {
+      const a = allTriangles[i] * 2;
+      const b = allTriangles[i + 1] * 2;
+      const c = allTriangles[i + 2] * 2;
+      const u = [uvCoordinates[a], uvCoordinates[b], uvCoordinates[c]];
+      const v = [uvCoordinates[a + 1], uvCoordinates[b + 1], uvCoordinates[c + 1]];
+      if (![...u, ...v].every((coordinate) => coordinate >= 0 && coordinate <= 1)) return allTriangles;
+
+      // Three.js UVs start at the bottom. Invert V for canvas pixels and
+      // include a one-pixel margin for the texture filter at triangle edges.
+      const left = Math.max(0, Math.floor(Math.min(...u) * width - 1));
+      const right = Math.min(width - 1, Math.ceil(Math.max(...u) * width + 1) - 1);
+      const top = Math.max(0, Math.floor((1 - Math.max(...v)) * height - 1));
+      const bottom = Math.min(height - 1, Math.ceil((1 - Math.min(...v)) * height + 1) - 1);
+      if (containsFabric(left, top, right, bottom)) visible.push(allTriangles[i], allTriangles[i + 1], allTriangles[i + 2]);
+    }
+    return visible;
+  } catch {
+    // A blocked or unavailable canvas read must not disable fold protection.
+    return allTriangles;
+  }
+}
+
 async function readGarmentMask(maskDataUrl: string): Promise<GarmentMask> {
   const image = await new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();

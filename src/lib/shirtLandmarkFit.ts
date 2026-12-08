@@ -16,9 +16,18 @@ type SleeveFit = {
   upperLength: number;
   forearmAngle: number;
   length: number;
+  followsWrist: boolean;
 };
 
-function getSleeveFit(sleeve: GarmentSleeve | null | undefined, elbow: Point | null, wrist: Point | null): SleeveFit | null {
+const MAX_LONG_SLEEVE_STRETCH = 1.4;
+const MIN_TRIANGLE_AREA_RATIO = 0.15;
+
+function getSleeveFit(
+  sleeve: GarmentSleeve | null | undefined,
+  elbow: Point | null,
+  wrist: Point | null,
+  shoulderSpan: number,
+): SleeveFit | null {
   // If the elbow is hidden, a visible wrist can still give the sleeve a direction.
   const firstJoint = elbow ?? wrist;
   if (!sleeve || !firstJoint) return null;
@@ -33,8 +42,10 @@ function getSleeveFit(sleeve: GarmentSleeve | null | undefined, elbow: Point | n
     ? Math.atan2(wrist.y - elbow.y, wrist.x - elbow.x)
     : upperAngle;
 
-  // Keep a short sleeve short. A long sleeve follows the elbow bend and stops at the wrist when visible.
-  const length = wrist ? Math.min(originalLength, upperLength + forearmLength) : originalLength;
+  // Measure the sleeve against the garment's shoulders so a short sleeve on a bent arm stays short.
+  const followsWrist = wrist !== null && shoulderSpan >= 1 && originalLength >= shoulderSpan;
+  const maxLength = followsWrist ? originalLength * MAX_LONG_SLEEVE_STRETCH : originalLength;
+  const length = wrist ? Math.min(maxLength, upperLength + forearmLength) : originalLength;
   return {
     shoulder,
     originalAngle: Math.atan2(cuff.y - shoulder.y, cuff.x - shoulder.x),
@@ -43,6 +54,7 @@ function getSleeveFit(sleeve: GarmentSleeve | null | undefined, elbow: Point | n
     upperLength,
     forearmAngle,
     length,
+    followsWrist,
   };
 }
 
@@ -50,18 +62,39 @@ function getSleeveFit(sleeve: GarmentSleeve | null | undefined, elbow: Point | n
 export function getLandmarkShirtFit(person: PersonLandmarks, preview: ImageSize, shirt: Shirt) {
   const torso = getLandmarkTorsoFit(person, preview, shirt);
   const garmentPoint = (point: Point | null) => point && photoPointToGarment(point, preview, shirt, torso.placement);
+  const shoulderSpan = shirt.shoulders
+    ? Math.hypot(shirt.shoulders.right.x - shirt.shoulders.left.x, shirt.shoulders.right.y - shirt.shoulders.left.y)
+    : 0;
 
   return {
     ...torso,
-    leftSleeve: getSleeveFit(shirt.sleeves?.left, garmentPoint(person.elbows.left), garmentPoint(person.wrists.left)),
-    rightSleeve: getSleeveFit(shirt.sleeves?.right, garmentPoint(person.elbows.right), garmentPoint(person.wrists.right)),
+    leftSleeve: getSleeveFit(shirt.sleeves?.left, garmentPoint(person.elbows.left), garmentPoint(person.wrists.left), shoulderSpan),
+    rightSleeve: getSleeveFit(shirt.sleeves?.right, garmentPoint(person.elbows.right), garmentPoint(person.wrists.right), shoulderSpan),
   };
 }
 
 /** Blend only the vertices touching a painted sleeve, including across rows at its seam. */
-export function makeSleeveWeights(parts: readonly (string | null)[], columns: number) {
-  return parts.map((_, index) => {
+export function makeSleeveWeights(parts: readonly (string | null)[], columns: number, extendAcrossTransparency = false) {
+  return parts.map((part, index) => {
     const column = index % columns;
+    if (extendAcrossTransparency && part === null) {
+      // Some triangles carry fabric even when all three corners are outside the cutout.
+      // Let those support vertices follow the sleeve, easing out across the empty space.
+      let nearestArm = Infinity;
+      let nearestBody = Infinity;
+      for (let row = -3; row <= 3; row += 1) {
+        for (let offset = -3; offset <= 3; offset += 1) {
+          if (column + offset < 0 || column + offset >= columns) continue;
+          const neighbor = parts[index + row * columns + offset];
+          if (neighbor === "arm") nearestArm = Math.min(nearestArm, Math.hypot(row, offset));
+          if (neighbor === "body") nearestBody = Math.min(nearestBody, Math.hypot(row, offset));
+        }
+      }
+      if (nearestArm >= 4) return 0;
+      // In the gap next to the torso, keep its supporting vertices from following the arm.
+      const armInfluence = Math.max(0, Math.min(1, (nearestBody - nearestArm + 1) / 2));
+      return (4 - nearestArm) / 3 * armInfluence;
+    }
     let weight = 0;
     for (let row = -1; row <= 1; row++) {
       for (let offset = -1; offset <= 1; offset++) {
@@ -84,7 +117,7 @@ export function getSleeveRegionWeight(point: Point, fit: SleeveFit): number {
   const along = (x * cos + y * sin) / fit.originalLength;
   if (along <= 0) return 0;
   const across = Math.abs(-x * sin + y * cos) / fit.originalLength;
-  const cuffFade = (1.25 - along) / 0.25;
+  const cuffFade = fit.followsWrist ? (1.35 - along) / 0.25 : (1.25 - along) / 0.25;
   const sideFade = (0.85 - across) / 0.25;
   return Math.max(0, Math.min(1, cuffFade, sideFade));
 }
@@ -97,20 +130,27 @@ export function getSleeveSpreadX(x: number, shoulderX: number, side: "left" | "r
 }
 
 /** Reduce a warp if the proposed mesh folds a triangle or crushes it almost flat. */
-export function keepWarpTrianglesOpen(base: Float32Array, proposed: Float32Array, triangles: ArrayLike<number>) {
+export function keepWarpTrianglesOpen(
+  base: Float32Array,
+  proposed: Float32Array,
+  triangles: ArrayLike<number>,
+) {
   const lerp = (index: number, strength: number) => base[index] + (proposed[index] - base[index]) * strength;
+  const isOpen = (index: number, strength: number) => {
+    const a = 3 * triangles[index];
+    const b = 3 * triangles[index + 1];
+    const c = 3 * triangles[index + 2];
+    const originalArea = (base[b] - base[a]) * (base[c + 1] - base[a + 1]) -
+      (base[b + 1] - base[a + 1]) * (base[c] - base[a]);
+    const ax = lerp(a, strength);
+    const ay = lerp(a + 1, strength);
+    const newArea = (lerp(b, strength) - ax) * (lerp(c + 1, strength) - ay) -
+      (lerp(b + 1, strength) - ay) * (lerp(c, strength) - ax);
+    return newArea / originalArea >= MIN_TRIANGLE_AREA_RATIO;
+  };
   const hasOpenTriangles = (strength: number) => {
     for (let i = 0; i < triangles.length; i += 3) {
-      const a = 3 * triangles[i];
-      const b = 3 * triangles[i + 1];
-      const c = 3 * triangles[i + 2];
-      const originalArea = (base[b] - base[a]) * (base[c + 1] - base[a + 1]) -
-        (base[b + 1] - base[a + 1]) * (base[c] - base[a]);
-      const ax = lerp(a, strength);
-      const ay = lerp(a + 1, strength);
-      const newArea = (lerp(b, strength) - ax) * (lerp(c + 1, strength) - ay) -
-        (lerp(b + 1, strength) - ay) * (lerp(c, strength) - ax);
-      if (!(newArea / originalArea >= 0.15)) return false;
+      if (!isOpen(i, strength)) return false;
     }
     return true;
   };
@@ -127,8 +167,46 @@ export function keepWarpTrianglesOpen(base: Float32Array, proposed: Float32Array
   return safe;
 }
 
+/** Give a tight triangle room locally before reducing the fit of the entire cuff. */
+function relaxSleeveTriangles(base: Float32Array, fitted: Float32Array, movable: Float32Array, triangles: ArrayLike<number>) {
+  for (let pass = 0; pass < 24; pass += 1) {
+    let adjusted = false;
+    for (let i = 0; i < triangles.length; i += 3) {
+      const corners = [triangles[i], triangles[i + 1], triangles[i + 2]];
+      if (!corners.some((corner) => movable[corner] > 0)) continue;
+      const [a, b, c] = corners.map((corner) => 3 * corner);
+      const originalArea = (base[b] - base[a]) * (base[c + 1] - base[a + 1]) -
+        (base[b + 1] - base[a + 1]) * (base[c] - base[a]);
+      const area = (fitted[b] - fitted[a]) * (fitted[c + 1] - fitted[a + 1]) -
+        (fitted[b + 1] - fitted[a + 1]) * (fitted[c] - fitted[a]);
+      const direction = Math.sign(originalArea);
+      const needed = Math.abs(originalArea) * (MIN_TRIANGLE_AREA_RATIO + 0.03) - area * direction;
+      if (needed <= 0) continue;
+
+      // Move each corner perpendicular to its opposite edge to open the triangle.
+      const normals = [
+        { x: fitted[b + 1] - fitted[c + 1], y: fitted[c] - fitted[b] },
+        { x: fitted[c + 1] - fitted[a + 1], y: fitted[a] - fitted[c] },
+        { x: fitted[a + 1] - fitted[b + 1], y: fitted[b] - fitted[a] },
+      ];
+      const total = normals.reduce((sum, normal, j) =>
+        sum + movable[corners[j]] * (normal.x * normal.x + normal.y * normal.y), 0);
+      if (total <= Number.EPSILON) continue;
+      const correction = Math.min(1, needed / total) * direction;
+      for (let j = 0; j < 3; j += 1) {
+        const corner = corners[j];
+        const step = correction * movable[corner];
+        fitted[3 * corner] += step * normals[j].x;
+        fitted[3 * corner + 1] += step * normals[j].y;
+      }
+      adjusted ||= needed > 1e-7;
+    }
+    if (!adjusted) return;
+  }
+}
+
 /** Move one source pixel along the fitted sleeve path, keeping the shoulder seam attached. */
-export function warpLandmarkSleevePoint(point: Point, fit: SleeveFit): Point {
+export function warpLandmarkSleevePoint(point: Point, fit: SleeveFit, cuffWidth = 1): Point {
   const fromShoulderX = point.x - fit.shoulder.x;
   const fromShoulderY = point.y - fit.shoulder.y;
   const cosOriginal = Math.cos(fit.originalAngle);
@@ -151,11 +229,74 @@ export function warpLandmarkSleevePoint(point: Point, fit: SleeveFit): Point {
   // Carry the fabric's width around the new center line. Fade in at the shoulder seam.
   const turn = fit.forearmAngle - fit.upperAngle;
   const angle = fit.upperAngle + bendProgress * Math.atan2(Math.sin(turn), Math.cos(turn));
-  const across = -fromShoulderX * sinOriginal + fromShoulderY * cosOriginal;
+  const widthScale = 1 - (1 - cuffWidth) * progress;
+  const across = (-fromShoulderX * sinOriginal + fromShoulderY * cosOriginal) * widthScale;
   const beyondCuff = sourceDistance - progress * fit.originalLength;
   const targetX = centerX + beyondCuff * Math.cos(angle) - across * Math.sin(angle);
   const targetY = centerY + beyondCuff * Math.sin(angle) + across * Math.cos(angle);
   const seam = Math.min(1, progress * 4);
   const attachment = seam * seam * (3 - 2 * seam);
   return { x: point.x + attachment * (targetX - point.x), y: point.y + attachment * (targetY - point.y) };
+}
+
+/** Move one sleeve on the mesh. Its shoulder stays attached and its cuff can follow the wrist. */
+export function warpSleeveMesh(
+  original: Float32Array,
+  base: Float32Array,
+  garment: ImageSize,
+  fit: SleeveFit,
+  { side, centerX, parts, weights, strength, spread, triangles }: {
+    side: "left" | "right";
+    centerX: number;
+    parts: readonly (string | null)[];
+    weights: readonly number[];
+    strength: number;
+    spread: number;
+    triangles?: ArrayLike<number>;
+  },
+) {
+  const aspect = garment.height / garment.width;
+  const fitted = base.slice();
+  const movable = fit.followsWrist ? new Float32Array(weights.length) : null;
+  const shortSleeveSpread: { vertex: number; weight: number }[] = [];
+  for (let i = 0; i < weights.length; i++) {
+    const vertex = i * 3;
+    const x = (original[vertex] + 0.5) * garment.width;
+    if (!weights[i] || (x < centerX ? "left" : "right") !== side) continue;
+
+    const point = { x, y: (aspect / 2 - original[vertex + 1]) * garment.width };
+    const region = getSleeveRegionWeight(point, fit);
+    if (region === 0) continue;
+
+    // For a long sleeve, give the painted cuff full weight. Nearby transparent vertices
+    // follow it too, so the mesh does not pinch against a stationary edge.
+    if (strength > 0) {
+      const weight = fit.followsWrist && parts[i] === "arm" ? 1 : weights[i];
+      const moved = warpLandmarkSleevePoint(point, fit, fit.followsWrist ? spread : 1);
+      const influence = strength * weight * region;
+      fitted[vertex] += influence * (moved.x / garment.width - 0.5 - base[vertex]);
+      fitted[vertex + 1] += influence * (aspect / 2 - moved.y / garment.width - base[vertex + 1]);
+      if (movable && parts[i] !== "body" && (fitted[vertex] !== base[vertex] || fitted[vertex + 1] !== base[vertex + 1])) {
+        movable[i] = parts[i] === "arm" ? 0.35 : 1;
+      }
+    }
+
+    if (!fit.followsWrist && spread < 1) {
+      const spreadWeight = parts[i] === "arm" ? Math.max(0.75, weights[i]) : weights[i];
+      shortSleeveSpread.push({ vertex, weight: region * spreadWeight });
+    }
+  }
+  if (triangles) {
+    if (movable) relaxSleeveTriangles(base, fitted, movable, triangles);
+    keepWarpTrianglesOpen(base, fitted, triangles);
+  }
+
+  if (shortSleeveSpread.length === 0) return fitted;
+  const narrower = fitted.slice();
+  const shoulderX = fit.shoulder.x / garment.width - 0.5;
+  for (const { vertex, weight } of shortSleeveSpread) {
+    narrower[vertex] = getSleeveSpreadX(fitted[vertex], shoulderX, side, 1 - (1 - spread) * weight);
+  }
+  if (triangles) keepWarpTrianglesOpen(fitted, narrower, triangles);
+  return narrower;
 }
