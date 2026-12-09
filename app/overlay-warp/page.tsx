@@ -11,7 +11,6 @@ import * as THREE from "three";
 import Link from "next/link";
 import {
   DEFAULT_WAIST_POSITION,
-  getShoulderAlignment,
   makeWarpWeights,
   MAX_GARMENT_LENGTH,
   MIN_GARMENT_LENGTH,
@@ -25,7 +24,7 @@ import {
   warpSeparateSleeveMesh,
   warpSleeveMesh,
 } from "../../src/lib/shirtLandmarkFit";
-import { getLandmarkWaistWeight, liftShirtShoulders } from "../../src/lib/shirtLandmarkTorso";
+import { getLandmarkWaistWeight } from "../../src/lib/shirtLandmarkTorso";
 import GarmentPartPainter from "../../src/components/GarmentPartPainter";
 import PhotoTryOnLayer from "../../src/components/PhotoTryOnLayer";
 import BodyLandmarkOverlay from "../../src/components/BodyLandmarkOverlay";
@@ -47,7 +46,7 @@ const DEFAULT_SLEEVE_STRENGTH = 0.65;
 const DEFAULT_SLEEVE_SPREAD = 0.75;
 const SLEEVE_SIDES = ["left", "right"] as const;
 
-type Placement = ReturnType<typeof getShoulderAlignment>;
+type Placement = ReturnType<typeof getLandmarkShirtFit>["placement"];
 type SleeveSide = (typeof SLEEVE_SIDES)[number];
 type GarmentMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
 type SeparateSleeve = { mesh: GarmentMesh; triangles: number[] };
@@ -359,19 +358,12 @@ export default function OverlayWarp() {
     setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
-  const fitLandmarks = (targets: ReturnType<typeof parsePersonLandmarkJson>, shouldersOnly = false) => {
+  const fitLandmarks = (targets: ReturnType<typeof parsePersonLandmarkJson>) => {
     if (!person || !garment || isAnalyzingMask) return;
     if (targets.clamped || (targets.confidence !== null && targets.confidence < 0.3)) {
       setShoulderJsonError("These body points are cropped or low-confidence. Detect again using a clearer photo, or import reliable matching JSON.");
       return;
     }
-    if (shouldersOnly) {
-      resetWarp();
-      const shoulders = liftShirtShoulders(targets.shoulders, { width: W, height: H });
-      applyPlacement(getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shoulders, shirtShoulders));
-      return;
-    }
-
     // The detector gives us targets on the person. The saved garment regions give us the fabric to move.
     const fit = getLandmarkShirtFit(targets, { width: W, height: H }, {
       width: garment.naturalWidth, height: garment.naturalHeight,
@@ -383,9 +375,9 @@ export default function OverlayWarp() {
     applyPlacement(fit.placement);
   };
 
-  const autoAlign = (shouldersOnly = false) => {
+  const autoAlign = () => {
     if (!person || !garment || isAnalyzingMask || isDetecting) return;
-    if (landmarks) return fitLandmarks(landmarks, shouldersOnly);
+    if (landmarks) return fitLandmarks(landmarks);
     void detectAndFit();
   };
 
@@ -722,18 +714,11 @@ export default function OverlayWarp() {
       <h4>Placement</h4>
       <button
         style={buttonStyle}
-        onClick={() => autoAlign()}
+        onClick={autoAlign}
         disabled={!person || !garment || isAnalyzingMask || isDetecting}
       >
         {isDetecting ? "Detecting…" : hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : "Detect and fit shirt"}
       </button>
-      {" "}
-      {hasExtraLandmarks && (
-        <button style={buttonStyle} onClick={() => autoAlign(true)} disabled={!person || !garment || isAnalyzingMask || isDetecting}>
-          Align to shoulders only
-        </button>
-      )}
-      {" "}
       {hasExtraLandmarks && garment && !shirtShoulders && !isAnalyzingMask && (
         <p>Save the garment regions to enable the torso and sleeve fit. Shoulder alignment is available now.</p>
       )}

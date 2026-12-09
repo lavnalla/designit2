@@ -64,7 +64,7 @@ No API key, advertising ID, database, or `.env.local` is needed for this page. T
 4. Select **Detect and fit shirt** to detect and fit in one step. If you already have matching landmarks, use **Choose landmark JSON for this photo**, then select **Fit shirt to detected landmarks** or **Align to detected shoulders**, depending on the points available.
 5. Check the landmark overlay. Shoulders and other paired torso points are connected in green; arm chains are orange. Turn Show body landmarks off for a clear view of the garment.
 6. Check the fit status below the placement buttons. It reports which available shoulder, hem, waist and sleeve targets were used. Missing optional body points reduce the fit to the information available.
-7. Refine position, size, rotation, waist, hem, length and sleeve controls as needed. Show grid reveals the deformation. Align to shoulders only gives a simpler comparison when expanded landmarks are present.
+7. Refine position, size, rotation, waist, hem, length and sleeve controls as needed. Show grid reveals the deformation.
 8. Original-shirt cleanup and crossed-arm layering turn on automatically for a full landmark fit with painted garment shoulders. The checkbox lets you disable them. Cleanup reconstructs pixels heuristically and can look artificial; compare with it off if it distorts the photo.
 
 ## Quality and failure handling

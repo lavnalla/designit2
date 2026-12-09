@@ -144,6 +144,7 @@ test('detect and fit reaches the hips and the length slider can adjust the resul
   h.calls[0].resolve(h.result({ hipCenter: { x: 0.5, y: 0.6 } }));
   await new Promise(setImmediate);
   assert.match(h.text(h.render()), /Hem fitted/);
+  assert.equal(h.button('Align to shoulders only'), undefined);
 
   // A 160px target shoulder span lifts the shirt by 6.4px.
   const fittedY = h.control('input', 'y:').props.value;
