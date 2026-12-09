@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import Script from "next/script";
 import { parsePhoto, toParseCanvas } from "../lib/photoTryOnParsing";
 import type { PhotoParse, RGBAImage, TryOnReport } from "../lib/photoTryOn";
+import { detectBodyAnchors } from "../cv/bodyAnchors";
+import { drawAnchors, isCvDebugEnabled } from "../cv/debugOverlay";
 import ProcessingHourglass, { waitForPaint } from "./ProcessingHourglass";
 
 interface MetricData {
@@ -1914,6 +1916,20 @@ async function fitGarmentOnPhoto(
     const imageData = outCtx.createImageData(image.width, image.height);
     imageData.data.set(image.data);
     outCtx.putImageData(imageData, 0, 0);
+    // CV debug (?debug=1): the body anchors drawn over the result, so the dots and the garment can be
+    // compared in one picture. The pose was detected on the person photo, which the result has the size of.
+    const cvDebug = isCvDebugEnabled();
+    console.info(`[CV debug] overlay ${cvDebug ? "ON" : "OFF (turn on: localStorage.setItem('cvDebug','1') in the console)"}`, window.location.href);
+    if (cvDebug) {
+      const anchors = detectBodyAnchors(
+        personParse.pose,
+        personParse.image.width,
+        personParse.image.height,
+        personParse.human,
+      );
+      console.info("[CV debug] anchors", anchors, `(image ${personParse.image.width}x${personParse.image.height})`);
+      drawAnchors(outCtx, anchors, out.width, out.height);
+    }
   }
   return { canvas: out, report };
 }
