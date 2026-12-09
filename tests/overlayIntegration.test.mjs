@@ -51,7 +51,8 @@ function harness(measurements){
     return nodes(wrapper).find(node=>node.type===type) ?? elements.find(node=>node.type===type &&
       (node.props['aria-label']===label || node.props.id && node.props.id===wrapper?.props.htmlFor));
   };
-  const upload=(kind,name)=>nodes(render()).find(n=>n.props?.label===`Choose ${kind} ${kind==='person'?'photo':'image'}`).props.onSelect({name,type:'image/png',size:10});
+  const picker=label=>nodes(render()).find(n=>n.props?.label===label);
+  const upload=(kind,name)=>picker(`Choose ${kind} ${kind==='person'?'photo':'image'}`).props.onSelect({name,type:'image/png',size:10});
   const saveMask=async()=>{
     const painter=nodes(render()).find(node=>node.type===Painter);
     await painter.props.onSave('test-mask');
@@ -61,26 +62,40 @@ function harness(measurements){
     const json={...payload,anchors:{...payload.anchors,...extraAnchors}};
     return{json,landmarks:require('../src/lib/overlayWarp.ts').parsePersonLandmarkJson(json)};
   };
-  return{render,nodes,text,button,control,upload,saveMask,calls,result};
+  return{render,nodes,text,button,control,picker,upload,saveMask,calls,result};
 }
 
 test('the real page connects detection to fitting without a JSON upload',async()=>{
   const h=harness();h.upload('person','p.png');h.upload('garment','g.png');
+  assert.ok(h.button('Edit Garment Regions'));
   h.button('Detect and fit shirt').props.onClick();
   assert.equal(h.calls.length,1);
   assert.equal(h.button('Detecting…').props.disabled,true);
   h.calls[0].resolve(h.result());await new Promise(setImmediate);
   assert.match(h.text(h.render()),/Body points ready/);
   assert.match(h.text(h.render()),/Shoulder joints fitted/);
-  assert.equal(h.button('Download landmark JSON').props.disabled,false);
+  assert.doesNotMatch(h.text(h.render()),/Download landmark JSON|Garment analysis/);
+});
+
+test('a matching landmark JSON still fits the shirt without running detection',async()=>{
+  const h=harness();h.upload('person','p.png');h.upload('garment','g.png');
+  const contents=JSON.stringify(h.result().json);
+  await h.picker('Choose landmark JSON for this photo').props.onSelect({
+    name:'pose.json',size:contents.length,text:async()=>contents,
+  });
+  h.button('Align to detected shoulders').props.onClick();
+  assert.match(h.text(h.render()),/Shoulder joints fitted/);
+  assert.equal(h.calls.length,0);
 });
 
 test('a result from an old person cannot attach to a replacement photo',async()=>{
-  const h=harness();h.upload('person','old.png');
-  const detecting=h.button('Detect body landmarks').props.onClick();
-  h.upload('person','new.png');h.calls[0].resolve(h.result());await detecting;
+  const h=harness();h.upload('person','old.png');h.upload('garment','g.png');
+  h.button('Detect and fit shirt').props.onClick();
+  assert.equal(h.calls.length,1);
+  h.upload('person','new.png');h.calls[0].resolve(h.result());await new Promise(setImmediate);
   assert.doesNotMatch(h.text(h.render()),/Body points ready/);
-  assert.equal(h.button('Download landmark JSON').props.disabled,true);
+  assert.doesNotMatch(h.text(h.render()),/Shoulder joints fitted/);
+  assert.ok(h.button('Detect and fit shirt'));
 });
 
 test('replacing the garment during detection retains body points and skips the stale fit',async()=>{

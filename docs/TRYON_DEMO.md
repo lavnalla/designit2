@@ -6,9 +6,9 @@ This integration combines `feature/json-shoulder-fit` at `a5627886f1a5fc40089312
 
 ## What is connected
 
-The person photo is resized proportionally to at most 1024 pixels on its long side. The existing browser worker runs human segmentation and MediaPipe pose detection. Niya's `detectBodyAnchors` extracts shoulder joints, outer shoulder edges, hips, waist edges, and visible elbows and wrists. `buildAnchorsJson` produces the shared contract, and `parsePersonLandmarkJson` passes those same normalized points into the shirt fitter. No JSON download and re-upload is required.
+The person photo is resized proportionally to at most 1024 pixels on its long side. The existing browser worker runs human segmentation and MediaPipe pose detection. Niya's `detectBodyAnchors` extracts shoulder joints, outer shoulder edges, hips, waist edges, and visible elbows and wrists. `buildAnchorsJson` produces the shared contract, and `parsePersonLandmarkJson` passes those same normalized points directly into the shirt fitter.
 
-The Three.js fitter uses the painted garment shoulders, torso rows and sleeves to place and deform the garment. Hips guide the hem, waist edges guide gentle torso shaping, and available elbows and wrists guide the sleeves. A green/orange overlay shows the body targets for inspection. JSON import and export remain available for repeatable comparisons and collaboration.
+The Three.js fitter uses the painted garment shoulders, torso rows and sleeves to place and deform the garment. Hips guide the hem, waist edges guide gentle torso shaping, and available elbows and wrists guide the sleeves. A green/orange overlay shows the body targets for inspection. You can import landmark JSON for the matching photo to repeat a fit.
 
 Detection, original-shirt cleanup and arm occlusion share the same cached photo analysis. Niya's silhouette-based shoulder-width measurements and Studio debug overlay are also retained in the older photo try-on flow.
 
@@ -58,17 +58,14 @@ No API key, advertising ID, database, or `.env.local` is needed for this page. T
 
 ## Demonstrating the connected workflow
 
-1. Choose a real person photo. Prefer one person facing forward, shoulders and hips visible, and a plain background. A PNG, JPEG or WebP under 20 MB is supported.
-2. Choose a garment image. A transparent PNG cutout gives the cleanest overlay. Loading an ordinary product photo does not automatically remove its background in this page.
-3. In Edit Garment Regions, review the automatic result and correct it. Paint the torso green, sleeves red, and shoulders yellow. Use the existing neck/collar controls for the opening. Select Use Garment Mask to save and close the painter. Wait for garment analysis to finish.
-4. Select Detect and fit shirt. This runs body detection and immediately passes its result to the mesh fitter. If you already selected Detect body landmarks, the main button instead uses those loaded points.
+1. Select **Choose person photo**. Prefer one person facing forward, shoulders and hips visible, and a plain background. A PNG, JPEG or WebP under 20 MB is supported.
+2. Select **Choose garment image**. A transparent PNG cutout gives the cleanest overlay. Loading an ordinary product photo does not automatically remove its background in this page.
+3. In **Edit Garment Regions**, review the automatic result and correct it. Paint the torso green, sleeves red, and shoulders yellow. Use the existing neck/collar controls for the opening. Select **Use Garment Mask** to save and close the painter. Wait for the mask to be ready.
+4. Select **Detect and fit shirt** to detect and fit in one step. If you already have matching landmarks, use **Choose landmark JSON for this photo**, then select **Fit shirt to detected landmarks** or **Align to detected shoulders**, depending on the points available.
 5. Check the landmark overlay. Shoulders and other paired torso points are connected in green; arm chains are orange. Turn Show body landmarks off for a clear view of the garment.
 6. Check the fit status below the placement buttons. It reports which available shoulder, hem, waist and sleeve targets were used. Missing optional body points reduce the fit to the information available.
 7. Refine position, size, rotation, waist, hem, length and sleeve controls as needed. Show grid reveals the deformation. Align to shoulders only gives a simpler comparison when expanded landmarks are present.
 8. Original-shirt cleanup and crossed-arm layering turn on automatically for a full landmark fit with painted garment shoulders. The checkbox lets you disable them. Cleanup reconstructs pixels heuristically and can look artificial; compare with it off if it distorts the photo.
-9. Download landmark JSON to preserve the measured anchors. It includes parsed image dimensions, normalized anchors, pixel measurements and placement metadata. To reproduce a fit, load the same person photo, import the JSON, load the same garment and save the same mask.
-
-Use Load illustrated demo pair for an illustration-only experiment. Its shoulder and leg targets are deliberately fixed. It is not evidence that real-person CV detection succeeded. Pants fitting remains an illustrated experiment and is hidden for real person photos.
 
 ## Quality and failure handling
 
@@ -102,7 +99,7 @@ Open a pull request into `DadaQuota/designit-team` main. Teammates review and me
 
 ## Validation and remaining limits
 
-The integration passes 70 automated tests, scoped ESLint and strict TypeScript checks, and the Next.js production build. Tests cover the CV-to-mesh data contract, torso and sleeve math, invalid detections, timeout/retry, shared analysis, direct page detection-to-fit actions, and stale results after photo or garment replacement. A local production HTTP smoke check confirms the page, demo images and required model/WASM routes return 200.
+The integration passes 70 automated tests, scoped ESLint and strict TypeScript checks, and the Next.js production build. Tests cover the CV-to-mesh data contract, torso and sleeve math, invalid detections, timeout/retry, shared analysis, direct page detection-to-fit actions, and stale results after photo or garment replacement. A local production HTTP smoke check confirms the page and required model/WASM routes return 200.
 
 A full graphical browser test of real-photo inference and visual fit could not be completed in the build environment. Browser execution was unavailable there. Before a presentation, run the workflow above on the exact laptop/browser and photos you plan to show, including cleanup on/off and one deliberately failed detection. The whole legacy project still has `typescript.ignoreBuildErrors` enabled; the separate strict check covers the overlay dependency tree, and a successful production build does not certify all legacy routes.
 

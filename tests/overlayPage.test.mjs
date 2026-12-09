@@ -43,14 +43,14 @@ vm.runInNewContext(outputText, {
 geometryHook.deregister();
 const html = renderToStaticMarkup(React.createElement(module.exports.default));
 
-test("unloaded images show setup instructions rather than failed measurements", () => {
+test("photo setup offers uploads and fitting without sample or analysis controls", () => {
   assert.match(html, /Person: not loaded/);
   assert.match(html, /Garment: not loaded/);
-  assert.match(html, /Load a garment first/);
+  assert.match(html, /Choose person photo/);
+  assert.match(html, /Choose garment image/);
   assert.match(html, /Choose landmark JSON for this photo/);
-  assert.match(html, /Detect body landmarks/);
   assert.match(html, /Detect and fit shirt/);
-  assert.doesNotMatch(html, /profile points:|opening not detected|shoulder points not detected/);
+  assert.doesNotMatch(html, /Load illustrated demo pair|Try demo images|Detect body landmarks|Download landmark JSON|Garment analysis/);
 });
 
 test("placement and warp controls remain disabled until images are loaded", () => {
@@ -62,5 +62,5 @@ test("placement and warp controls remain disabled until images are loaded", () =
 test("one disabled control covers shirt cleanup and arm layering until images are loaded", () => {
   assert.equal([...html.matchAll(/<input type="checkbox" disabled="" aria-describedby="photo-layers-help"/g)].length, 1);
   assert.match(html, /Clean up original shirt and keep crossed arms in front/);
-  assert.match(html, /Upload a real person photo and load a garment to enable shirt cleanup and arm layering/);
+  assert.match(html, /to enable shirt cleanup and arm layering/);
 });

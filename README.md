@@ -30,9 +30,9 @@ Open **http://localhost:3000/overlay-warp** for the experiment or **http://local
 
 ## Scope of the experiment
 
-The photo try-on page uses a textured 20-by-20 Three.js plane. **Detect and fit shirt** measures a real person's body anchors and passes them into the shoulder, torso and sleeve fitter. JSON import/export is optional. A saved garment mask supplies the fabric regions and garment anchors. Original-shirt cleanup and crossed-arm layering share the person analysis. The illustrated demo retains its fixed targets, including an illustration-only pants fitting experiment. See the demo guide for the full workflow and current limits.
+The photo try-on page uses a textured 20-by-20 Three.js plane. **Detect and fit shirt** measures a real person's body anchors and passes them into the shoulder, torso and sleeve fitter. You can also import landmark JSON for the matching photo. A saved garment mask supplies the fabric regions and garment anchors. Original-shirt cleanup and crossed-arm layering share the person analysis. See the demo guide for the full workflow and current limits.
 
-Use **Load illustrated demo pair** to inspect the mesh without uploading photos. Local uploads accept PNG, JPEG, and WebP files up to 20 MB each. A transparent garment PNG gives the cleanest overlay.
+Local uploads accept PNG, JPEG, and WebP files up to 20 MB each. A transparent garment PNG gives the cleanest overlay.
 
 ## Checks
 

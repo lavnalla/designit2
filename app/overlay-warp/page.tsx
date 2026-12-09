@@ -11,11 +11,6 @@ import * as THREE from "three";
 import Link from "next/link";
 import {
   DEFAULT_WAIST_POSITION,
-  DEMO_LEG_POINTS,
-  DEMO_POSE,
-  getDemoAlignment,
-  getPantsAlignment,
-  getShirtHemFit,
   getShoulderAlignment,
   makeWarpWeights,
   MAX_GARMENT_LENGTH,
@@ -38,9 +33,7 @@ import { detectPersonForFit } from "../../src/lib/personPhotoAnalysis";
 import {
   cutOutNeckOpening,
   extractGarmentVertexParts,
-  GARMENT_PART_INFO,
   getVisibleGarmentTriangles,
-  measureGarmentCutout,
   measureGarmentMask,
   splitSleeveTextures,
   type GarmentMeasurements,
@@ -54,12 +47,11 @@ const DEFAULT_SLEEVE_STRENGTH = 0.65;
 const DEFAULT_SLEEVE_SPREAD = 0.75;
 const SLEEVE_SIDES = ["left", "right"] as const;
 
-type Placement = ReturnType<typeof getDemoAlignment>;
+type Placement = ReturnType<typeof getShoulderAlignment>;
 type SleeveSide = (typeof SLEEVE_SIDES)[number];
 type GarmentMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
 type SeparateSleeve = { mesh: GarmentMesh; triangles: number[] };
 type LoadedImage = { image: HTMLImageElement; name: string };
-type LoadedPerson = LoadedImage & { isDemo?: boolean };
 type LoadedGarment = LoadedImage & { request: number };
 type LengthWarp = {
   scale: number;
@@ -123,23 +115,19 @@ export default function OverlayWarp() {
   const maskRequestRef = useRef(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [rendererError, setRendererError] = useState<string | null>(null);
-  const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   //stores the uploaded person and garment imgs
-  const [personAsset, setPerson] = useState<LoadedPerson | null>(null);
+  const [personAsset, setPerson] = useState<LoadedImage | null>(null);
   const [garmentAsset, setGarment] = useState<LoadedGarment | null>(null);
   const [shoulderJson, setShoulderJson] = useState<{
     data: ReturnType<typeof parsePersonLandmarkJson>;
     name: string;
-    json: unknown;
   } | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
   const [showBodyPoints, setShowBodyPoints] = useState(true);
-  const [useIllustratedPose, setUseIllustratedPose] = useState(false);
   const [shoulderJsonError, setShoulderJsonError] = useState<string | null>(null);
   //controls whether the garment editing window is open
   //garment segmentation
   const [showPartPainter, setShowPartPainter] = useState(false);
-  const [hasSavedMask, setHasSavedMask] = useState(false);
   const [measurements, setMeasurements] = useState<GarmentMeasurements | null>(null);
   const [isAnalyzingMask, setIsAnalyzingMask] = useState(false);
   const [maskAnalysisError, setMaskAnalysisError] =
@@ -172,7 +160,7 @@ export default function OverlayWarp() {
   const [photoLayersOverride, setPhotoLayersOverride] = useState<boolean | null>(null);
   const person = personAsset?.image ?? null;
   const garment = garmentAsset?.image ?? null;
-  const canShowPhotoLayers = person !== null && garment !== null && !personAsset?.isDemo && !rendererError;
+  const canShowPhotoLayers = person !== null && garment !== null && !rendererError;
   //calculate the dimensions of the displayed person img
   //width is capped at 600 pixels to prevent and oversized canvas
   const W = person ? Math.min(600, person.naturalWidth) : 600;
@@ -185,33 +173,13 @@ export default function OverlayWarp() {
     landmarks.hips.left || landmarks.hips.right || landmarks.waist.left || landmarks.waist.right ||
     landmarks.elbows.left || landmarks.elbows.right || landmarks.wrists.left || landmarks.wrists.right
   );
-  const garmentBounds = measurements?.bounds ?? [];
   const torsoRows = measurements?.rows ?? [];
-  const garmentAnchors = measurements?.anchors;
-  const garmentProfiles = measurements?.profiles;
-  const shirtShoulders = garmentAnchors?.shoulders;
+  const shirtShoulders = measurements?.anchors.shoulders;
   const shirtCenterX = shirtShoulders
     ? (shirtShoulders.left.x + shirtShoulders.right.x) / 2
     : (garment?.naturalWidth ?? 0) / 2;
   // A full detected fit turns cleanup on. Keep any explicit choice for this photo and shirt.
   const showPhotoLayers = photoLayersOverride ?? Boolean(landmarkFit && hasExtraLandmarks && shirtShoulders);
-  const shirtHemRow = torsoRows.at(-1);
-  const demoHipY = (DEMO_LEG_POINTS.leftHip.y + DEMO_LEG_POINTS.rightHip.y) / 2;
-  const shirtFit = personAsset?.isDemo && garment && shirtShoulders && shirtHemRow && !isAnalyzingMask
-    ? getShirtHemFit(
-      { width: W, height: H, shoulders: { left: DEMO_POSE.leftShoulder, right: DEMO_POSE.rightShoulder } },
-      {
-        width: garment.naturalWidth,
-        height: garment.naturalHeight,
-        shoulders: shirtShoulders,
-        hem: { x: shirtHemRow.centerX, y: shirtHemRow.y },
-      },
-      demoHipY,
-    )
-    : null;
-  // The pants button can use cutout measurements immediately. The debug
-  // outline appears after the editor has saved a mask and closed.
-  const showMeasurements = hasSavedMask && !showPartPainter && !isAnalyzingMask;
 
   const clearShirtLengthFit = () => {
     // The fitted warp depends on the current photo and saved mask.
@@ -223,7 +191,6 @@ export default function OverlayWarp() {
     shoulderJsonRequestRef.current += 1;
     setShoulderJson(null);
     setIsDetecting(false);
-    setUseIllustratedPose(false);
     setShoulderJsonError(null);
     setPhotoLayersOverride(null);
     clearShirtLengthFit();
@@ -231,7 +198,6 @@ export default function OverlayWarp() {
 
   const replaceGarment = (asset: LoadedGarment) => {
     maskRequestRef.current += 1;
-    setHasSavedMask(false);
     setMeasurements(null);
     clearShirtLengthFit();
     setLengthWarp({ scale: 1 });
@@ -318,8 +284,7 @@ export default function OverlayWarp() {
       }
 
       clearShirtLengthFit();
-      setShoulderJson({ data, name: file.name, json });
-      setUseIllustratedPose(false);
+      setShoulderJson({ data, name: file.name });
     } catch (error) {
       if (request !== shoulderJsonRequestRef.current) return;
       if (error instanceof SyntaxError) {
@@ -330,8 +295,8 @@ export default function OverlayWarp() {
     }
   };
 
-  const detectBody = async (fitAfterDetection = false) => {
-    if (!person || personAsset?.isDemo || isDetecting) return;
+  const detectAndFit = async () => {
+    if (!person || isDetecting) return;
     const request = ++shoulderJsonRequestRef.current;
     const photoRequest = imageRequestsRef.current.person;
     const garmentRequest = imageRequestsRef.current.garment;
@@ -342,9 +307,8 @@ export default function OverlayWarp() {
       const result = await detectPersonForFit(person);
       if (request !== shoulderJsonRequestRef.current || photoRequest !== imageRequestsRef.current.person) return;
       clearShirtLengthFit();
-      setShoulderJson({ data: result.landmarks, name: "Detected from this person photo", json: result.json });
-      setUseIllustratedPose(false);
-      if (fitAfterDetection && garmentRequest === imageRequestsRef.current.garment && maskRequest === maskRequestRef.current) {
+      setShoulderJson({ data: result.landmarks, name: "Detected from this person photo" });
+      if (garmentRequest === imageRequestsRef.current.garment && maskRequest === maskRequestRef.current) {
         fitLandmarks(result.landmarks);
       }
     } catch (error) {
@@ -356,50 +320,9 @@ export default function OverlayWarp() {
     }
   };
 
-  const exportLandmarks = () => {
-    if (!shoulderJson) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify(shoulderJson.json, null, 2)], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "body-landmarks.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const loadDemo = async () => {
-    setIsLoadingDemo(true);
-    const personRequest = ++imageRequestsRef.current.person;
-    const garmentRequest = ++imageRequestsRef.current.garment;
-    setUploadError(null);
-    const read = (src: string) => new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error("Could not load the demo images."));
-      image.src = src;
-    });
-    try {
-      const [demoPerson, demoGarment] = await Promise.all([
-        read("/overlay-warp/person.svg"), read("/overlay-warp/garment.svg"),
-      ]);
-      if (personRequest !== imageRequestsRef.current.person || garmentRequest !== imageRequestsRef.current.garment) return;
-      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      objectUrlsRef.current.clear();
-      clearShoulderJson();
-      setPerson({ image: demoPerson, name: "Illustrated demo person", isDemo: true });
-      replaceGarment({ image: demoGarment, name: "Illustrated demo garment", request: garmentRequest });
-    } catch (error) {
-      if (personRequest === imageRequestsRef.current.person && garmentRequest === imageRequestsRef.current.garment) {
-        setUploadError(error instanceof Error ? error.message : "Could not load the demo.");
-      }
-    } finally {
-      setIsLoadingDemo(false);
-    }
-  };
-
   const handleGarmentMaskSaved = async (maskDataUrl: string) => {
     const request = ++maskRequestRef.current;
     clearShirtLengthFit();
-    setHasSavedMask(true);
     setMeasurements(null);
     setMaskAnalysisError(null);
     setIsAnalyzingMask(true);
@@ -444,7 +367,6 @@ export default function OverlayWarp() {
     }
     if (shouldersOnly) {
       resetWarp();
-      setUseIllustratedPose(false);
       const shoulders = liftShirtShoulders(targets.shoulders, { width: W, height: H });
       applyPlacement(getShoulderAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shoulders, shirtShoulders));
       return;
@@ -455,7 +377,6 @@ export default function OverlayWarp() {
       width: garment.naturalWidth, height: garment.naturalHeight,
       shoulders: shirtShoulders, rows: torsoRows, sleeves: measurements?.sleeves,
     });
-    setUseIllustratedPose(false);
     resetWarp();
     setLengthWarp(fit.lengthWarp);
     setLandmarkFit(fit);
@@ -465,45 +386,7 @@ export default function OverlayWarp() {
   const autoAlign = (shouldersOnly = false) => {
     if (!person || !garment || isAnalyzingMask || isDetecting) return;
     if (landmarks) return fitLandmarks(landmarks, shouldersOnly);
-    if (personAsset?.isDemo) {
-      resetWarp();
-      applyPlacement(getDemoAlignment(W, H, garment.naturalWidth, garment.naturalHeight, shirtShoulders));
-    } else {
-      void detectBody(true);
-    }
-  };
-
-  const fitShirt = () => {
-    if (!shirtFit) return;
-    setUseIllustratedPose(true);
-    resetWarp();
-    applyPlacement(shirtFit);
-    setLengthWarp({
-      scale: shirtFit.lengthScale,
-      anchor: { y: shirtFit.lengthAnchor, shoulderLineSlope: shirtFit.lengthAnchorSlope },
-    });
-  };
-
-  const fitPants = () => {
-    if (!person || !garment || isAnalyzingMask) return;
-
-    // Start with the saved rows, or measure an already-transparent cutout.
-    // Both inputs provide garment pixels in the same coordinate system.
-    let fitRows = torsoRows;
-    if (fitRows.length === 0) {
-      try {
-        // Keep these fallback rows separate from the painted mask preview.
-        fitRows = measureGarmentCutout(garment)?.rows ?? [];
-      } catch (error) {
-        console.error("Could not measure the garment cutout:", error);
-        setMaskAnalysisError("Could not measure the cutout. Fitting using the full image size.");
-      }
-    }
-
-    const fit = getPantsAlignment(W, H, garment.naturalWidth, garment.naturalHeight, fitRows);
-    resetWarp();
-    applyPlacement(fit);
-    setLengthWarp({ scale: fit.lengthScale, anchor: { y: fit.lengthAnchor } });
+    void detectAndFit();
   };
 
   //build the 3D scene whenever a new photo or garment is loaded
@@ -753,7 +636,7 @@ export default function OverlayWarp() {
     </label>
   );
 
-  return ( //A LOT OF FRONTEND CODE BELOW, SHOULD LATER BE REMOVED
+  return (
     <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
       <Link href="/studio">← Back to Studio</Link>
       <h1 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Photo try-on demo</h1>
@@ -763,13 +646,8 @@ export default function OverlayWarp() {
         <li>Choose Detect and fit shirt. Check the body points and refine the sliders.</li>
       </ol>
       <p>Use a transparent garment PNG for a clean overlay. JSON import is optional. Detection runs in your browser; the first model load can take a minute.</p>
-      <button style={buttonStyle} type="button" disabled={isLoadingDemo} onClick={() => void loadDemo()}>{isLoadingDemo ? "Loading demo images…" : "Load illustrated demo pair"}</button>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
       <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
-      <button type="button" style={buttonStyle} disabled={!person || Boolean(personAsset?.isDemo) || isDetecting}
-        onClick={() => void detectBody()}>
-        {isDetecting ? "Detecting body landmarks…" : "Detect body landmarks"}
-      </button>
       {isDetecting && <p role="status">Finding shoulders, hips, waist and visible arm joints. Please wait for the body models to load.</p>}
       <FilePicker
         label="Choose landmark JSON for this photo"
@@ -778,9 +656,6 @@ export default function OverlayWarp() {
         disabled={!person}
         onSelect={loadShoulderJson}
       />
-      <button type="button" style={{ ...buttonStyle, marginLeft: 8 }} disabled={!shoulderJson || isDetecting} onClick={exportLandmarks}>
-        Download landmark JSON
-      </button>
       {landmarks && <p role="status">Body points ready. {landmarks.confidence === null ? "Confidence not supplied." : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
         {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
       {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
@@ -792,6 +667,11 @@ export default function OverlayWarp() {
           Edit Garment Regions
         </button>
       )}
+      {isAnalyzingMask && <p role="status">Measuring garment regions…</p>}
+      {maskAnalysisError && <p role="alert" style={{ color: "#b91c1c" }}>{maskAnalysisError}</p>}
+      {measurements && torsoRows.length === 0 && !showPartPainter && (
+        <p role="alert">The saved mask has no usable Body region. Open Edit Garment Regions, mark the main garment as Body, and choose Use Garment Mask.</p>
+      )}
 
       <section aria-label="Image preview" style={{ margin: "20px 0" }}>
         <h2 style={{ fontSize: 22, fontWeight: 700 }}>Preview</h2>
@@ -801,8 +681,7 @@ export default function OverlayWarp() {
         <p role="status" aria-live="polite">
           Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
           {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
-          {useIllustratedPose ? " Using the illustrated shoulder and hip points." : landmarks && " Detected body points loaded."}
-          {isLoadingDemo && " Loading demo images…"}
+          {landmarks && " Detected body points loaded."}
         </p>
         <label style={{ display: "block", marginBottom: 8 }}>
           <input
@@ -824,15 +703,7 @@ export default function OverlayWarp() {
         {person && <img src={person.src} alt="Person used as the fitting background" style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />}
         {!person && <div data-testid="empty-preview" style={{ padding: 20 }}>
           <strong>Your preview will appear here.</strong>
-          <p>Start with the demo images using the button below, or upload a person photo and garment above.</p>
-          <button
-            type="button"
-            style={{ ...buttonStyle, display: "inline-flex", alignItems: "center", minHeight: 44, opacity: isLoadingDemo ? 0.6 : 1 }}
-            disabled={isLoadingDemo}
-            onClick={() => void loadDemo()}
-          >
-            {isLoadingDemo ? "Loading demo images…" : "Try demo images"}
-          </button>
+          <p>Upload a person photo and garment above.</p>
         </div>}
         {/* The cleaned photo sits behind the Three.js shirt. Real arms go above it. */}
         {showPhotoLayers && canShowPhotoLayers && (
@@ -854,7 +725,7 @@ export default function OverlayWarp() {
         onClick={() => autoAlign()}
         disabled={!person || !garment || isAnalyzingMask || isDetecting}
       >
-        {isDetecting ? "Detecting…" : hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : personAsset?.isDemo ? "Align to demo shoulders" : "Detect and fit shirt"}
+        {isDetecting ? "Detecting…" : hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : "Detect and fit shirt"}
       </button>
       {" "}
       {hasExtraLandmarks && (
@@ -863,20 +734,6 @@ export default function OverlayWarp() {
         </button>
       )}
       {" "}
-      {personAsset?.isDemo && (
-        <>
-          <button type="button" style={buttonStyle} onClick={fitShirt} disabled={!shirtFit}>
-            Fit shirt to illustrated pose
-          </button>
-          {" "}
-        </>
-      )}
-      {personAsset?.isDemo && <button style={buttonStyle} onClick={fitPants} disabled={!person || !garment || isAnalyzingMask}>
-        Fit Pants (illustrated demo only)
-      </button>}
-      {personAsset?.isDemo && garment && !shirtFit && !isAnalyzingMask && (
-        <p>Save a garment mask that shows both shirt shoulders and the hem to enable the demo shirt fit.</p>
-      )}
       {hasExtraLandmarks && garment && !shirtShoulders && !isAnalyzingMask && (
         <p>Save the garment regions to enable the torso and sleeve fit. Shoulder alignment is available now.</p>
       )}
@@ -889,7 +746,7 @@ export default function OverlayWarp() {
           landmarkFit.rightSleeve && sleeveStrength > 0 ? "Image-right sleeve fitted" : null,
         ].filter(Boolean).join(". ")}.</p>
       )}
-      {(landmarkFit?.lengthLimited || (useIllustratedPose && shirtFit?.lengthLimited)) && (
+       {landmarkFit?.lengthLimited && (
         <p>The shirt hem fit uses the closest length inside the slider’s range.</p>
       )}
       {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
@@ -920,374 +777,6 @@ export default function OverlayWarp() {
       <button style={buttonStyle} onClick={resetWarp}>Reset warp</button>
       </fieldset>
       </section>
-      <h2 style={{ fontSize: 22, fontWeight: 700 }}>Garment analysis</h2>
-      {!hasSavedMask && <p>{garment
-        ? "No mask analyzed yet. Choose Edit Garment Regions, mark the main garment as Body (green), then choose Use Garment Mask. Image uploads alone do not produce profile measurements."
-        : "Load a garment first. Profile measurements appear after you edit and save its garment regions."}</p>}
-      {showMeasurements && garmentProfiles && torsoRows.length === 0 && (
-        <p role="alert">The saved mask has no usable green Body region. Open Edit Garment Regions, paint the main garment as Body (green), and choose Use Garment Mask again.</p>
-      )}
-      {/* GARMENT BOUNDARY RESULTS */}
-      {isAnalyzingMask && <p>Analyzing garment...</p>}
-      {maskAnalysisError && (
-        <p role="alert" style={{ color: "#b91c1c" }}>
-          {maskAnalysisError}
-        </p>
-      )}
-
-{/* ROW-BY-ROW TORSO BOUNDARIES */}
-
-{garment && showMeasurements && torsoRows.length > 0 && (
-  <div style={{ marginTop: 25 }}>
-    <h3>Torso Row-by-Row Analysis</h3>
-    <p>
-      Each horizontal line represents the detected
-      width of the main garment at that height.
-    </p>
-    {/*garment image with row measurements */}
-    <div style={{
-      position: "relative",
-      width: "100%",
-      maxWidth: 400
-    }}>
-      {/* Original shirt */}
-      <img
-        src={garment.src}
-        alt="Torso row analysis"
-        style={{
-          display: "block",
-          width: "100%",
-          height: "auto"
-        }}
-      />
-      {/*SVG overlay containing the measurements */}
-      <svg
-        viewBox={`0 0 ${garment.naturalWidth} ${garment.naturalHeight}`}
-        preserveAspectRatio="none"
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: "100%",
-          height: "100%",
-          pointerEvents: "none"
-        }}
-      >
-        {/* Draw horizontal width measurements */}
-        {torsoRows
-          .filter((_, index) =>
-            index % Math.max(
-              1,
-              Math.ceil(torsoRows.length / 30)
-            ) === 0
-          )
-          .map((row) => (
-            <line
-              key={row.y}
-              x1={row.leftX}
-              y1={row.y}
-              x2={row.rightX}
-              y2={row.y}
-              stroke="#06b6d4"
-              strokeWidth={2}
-              opacity={0.65}
-            />
-          ))}
-
-        {/*connect the left boundary points */}
-        <polyline
-          points={torsoRows
-            .map((row) => `${row.leftX},${row.y}`)
-            .join(" ")}
-          fill="none"
-          stroke="#ef4444"
-          strokeWidth={3}
-        />
-
-        {/*connect the right boundary points */}
-        <polyline
-          points={torsoRows
-            .map((row) => `${row.rightX},${row.y}`)
-            .join(" ")}
-          fill="none"
-          stroke="#2563eb"
-          strokeWidth={3}
-        />
-        {/* NECKLINE PROFILE */}
-        {garmentProfiles && garmentProfiles.neckline.length >= 2 && (
-          <polyline
-            points={garmentProfiles.neckline
-              .map((point) => `${point.x},${point.y}`)
-              .join(" ")}
-            fill="none"
-            stroke="#a855f7"
-            strokeWidth={3}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {/* LEFT SHOULDER PROFILE */}
-        {garmentProfiles && garmentProfiles.shoulders.left.length >= 2 && (
-          <polyline
-            points={garmentProfiles.shoulders.left
-              .map((point) => `${point.x},${point.y}`)
-              .join(" ")}
-            fill="none"
-            stroke="#f59e0b"
-            strokeWidth={3}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {/* RIGHT SHOULDER PROFILE */}
-        {garmentProfiles && garmentProfiles.shoulders.right.length >= 2 && (
-          <polyline
-            points={garmentProfiles.shoulders.right
-              .map((point) => `${point.x},${point.y}`)
-              .join(" ")}
-            fill="none"
-            stroke="#d97706"
-            strokeWidth={3}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {/* NECKLINE ANCHOR POINTS */}
-        {garmentAnchors?.neckline && (
-          <g>
-            {/* Left neckline */}
-            <circle
-              cx={garmentAnchors.neckline.left.x}
-              cy={garmentAnchors.neckline.left.y}
-              r={Math.max(5, garment.naturalWidth * 0.01)}
-              fill="#2563eb"
-              stroke="white"
-              strokeWidth={2}
-            />
-            {/* Right neckline */}
-            <circle
-              cx={garmentAnchors.neckline.right.x}
-              cy={garmentAnchors.neckline.right.y}
-              r={Math.max(5, garment.naturalWidth * 0.01)}
-              fill="#2563eb"
-              stroke="white"
-              strokeWidth={2}
-            />
-            <text
-              x={garmentAnchors.neckline.left.x}
-              y={garmentAnchors.neckline.left.y < 25 ? garmentAnchors.neckline.left.y + 20:
-              garmentAnchors.neckline.left.y - 10 //prevents cutoff
-              }
-              fill="#2563eb"
-              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
-            >
-              N-L
-            </text>
-            <text
-              x={garmentAnchors.neckline.right.x}
-              y={garmentAnchors.neckline.right.y < 25 ? garmentAnchors.neckline.right.y + 20:
-              garmentAnchors.neckline.right.y - 10} //prevents cutoff
-              fill="#2563eb"
-              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
-            >
-              N-R
-            </text>
-          </g>
-        )}
-
-        {/* SHOULDER ANCHOR POINTS */}
-        {garmentAnchors?.shoulders && (
-          <g>
-            {/* Left shoulder */}
-            <circle
-              cx={garmentAnchors.shoulders.left.x}
-              cy={garmentAnchors.shoulders.left.y}
-              r={Math.max(5, garment.naturalWidth * 0.01)}
-              fill="#facc15"
-              stroke="#222"
-              strokeWidth={2}
-            />
-            {/* Right shoulder */}
-            <circle
-              cx={garmentAnchors.shoulders.right.x}
-              cy={garmentAnchors.shoulders.right.y}
-              r={Math.max(5, garment.naturalWidth * 0.01)}
-              fill="#facc15"
-              stroke="#222"
-              strokeWidth={2}
-            />
-            <text
-              x={garmentAnchors.shoulders.left.x}
-              y={garmentAnchors.shoulders.left.y - 10}
-              fill="#b45309"
-              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
-            >
-              S-L
-            </text>
-            <text
-              x={garmentAnchors.shoulders.right.x}
-              y={garmentAnchors.shoulders.right.y - 10}
-              fill="#b45309"
-              fontSize={Math.max(10, garment.naturalWidth * 0.025)}
-            >
-              S-R
-            </text>
-          </g>
-        )}
-      </svg>
-    </div>
-
-    {/* Numerical summary */}
-    <h4>Torso Measurements</h4>
-    <p>
-      Number of measured rows: {torsoRows.length}
-    </p>
-    <p>
-      Top of measured region: {torsoRows[0].y} px
-    </p>
-    <p>
-      Bottom of measured region: {torsoRows[torsoRows.length - 1].y} px
-    </p>
-    <p>
-      Narrowest measured width: {
-        Math.min(...torsoRows.map((row) => row.width)).toFixed(1)
-      } px
-    </p>
-    <p>
-      Widest measured width: {
-        Math.max(...torsoRows.map((row) => row.width)).toFixed(1)
-      } px
-    </p>
-  </div>
-)}
-      {garment && showMeasurements &&
-        !maskAnalysisError && garmentBounds.length === 0 && (
-          <p>No garment regions were detected.</p>
-        )}
-
-      {garment && showMeasurements && garmentBounds.length > 0 && (
-        <div style={{ margin: "20px 0" }}>
-          <h3>Garment Boundaries</h3>
-          {/* Original shirt with bounding boxes */}
-          <div style={{
-            position: "relative",
-            width: "100%",
-            maxWidth: 400
-          }}>
-            <img
-              src={garment.src}
-              alt="Garment"
-              style={{
-                display: "block",
-                width: "100%",
-                height: "auto"
-              }}
-            />
-            {garmentBounds.map((region) => (
-              <div
-                key={region.part}
-                style={{
-                  position: "absolute",
-                  left: `${region.leftPercent}%`,
-                  top: `${region.topPercent}%`,
-                  width: `${region.widthPercent}%`,
-                  height: `${region.heightPercent}%`,
-                  border: `2px solid ${GARMENT_PART_INFO[region.part].color}`,
-                  boxSizing: "border-box",
-                  pointerEvents: "none"
-                }}
-              >
-                <span style={{
-                  background: GARMENT_PART_INFO[region.part].color,
-                  color: "#fff",
-                  fontSize: 10
-                }}>
-                  {GARMENT_PART_INFO[region.part].label}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          {/* Numerical measurements */}
-          <h4>Measurements</h4>
-          {garmentBounds.map((region) => (
-            <p key={region.part}>
-              <strong>
-                {GARMENT_PART_INFO[region.part].label}
-              </strong>
-              {" — "}
-              {region.width} × {region.height} px
-              {" ("}
-              {region.pixelCount.toLocaleString()} pixels
-              {")"}
-            </p>
-          ))}
-        </div>
-      )}
-      {showMeasurements && garmentProfiles && <>
-      <h4>Garment Anchor Points</h4>
-      {/* Neckline coordinates */}
-      {garmentAnchors?.neckline ? (
-        <div>
-          <strong>Neckline</strong>
-          <p>
-            Left: (
-            {garmentAnchors.neckline.left.x},
-            {garmentAnchors.neckline.left.y}
-            )
-          </p>
-          <p>
-            Right:(
-            {garmentAnchors.neckline.right.x},
-            {garmentAnchors.neckline.right.y}
-            )
-          </p>
-        </div>
-      ) : (
-        <p>Neckline opening not detected.</p>
-      )}
-      {/* Shoulder coordinates */}
-      {garmentAnchors?.shoulders ? (
-        <div>
-          <strong>Shoulders</strong>
-          <p>
-            Left: (
-            {garmentAnchors.shoulders.left.x},
-            {garmentAnchors.shoulders.left.y}
-            )
-          </p>
-          <p>
-            Right: (
-            {garmentAnchors.shoulders.right.x},
-            {garmentAnchors.shoulders.right.y}
-            )
-          </p>
-        </div>
-      ) : (
-        <p>Garment shoulder points not detected.</p>
-      )}
-      <h4>Garment Shape Profiles</h4>
-      <p>
-        Neckline profile points:{" "}
-        {garmentProfiles?.neckline.length ?? 0}
-      </p>
-      <p>
-        Left shoulder profile points:{" "}
-        {garmentProfiles?.shoulders.left.length ?? 0}
-      </p>
-      <p>
-        Right shoulder profile points:{" "}
-        {garmentProfiles?.shoulders.right.length ?? 0}
-      </p>
-      </>}
-
-
-    {/* Open the existing garment segmentation editor */}
-
-    {/* EXISTING AUTOMATIC GARMENT SEGMENTATION EDITOR */}
     {showPartPainter && garmentAsset && (
       <GarmentPartPainter
         key={garmentAsset.request}
