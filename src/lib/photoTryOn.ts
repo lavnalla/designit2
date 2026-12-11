@@ -15,6 +15,8 @@
 //    their arms are painted in); their face, arms and hands go back on top.
 // 3. Shading. The garment photo's own lighting is divided out, and the person photo's lighting multiplied in.
 
+import { measureShoulderEdges } from "../cv/bodyAnchors";
+
 export type RGBAImage = { data: Uint8ClampedArray; width: number; height: number };
 export type Landmark = { x: number; y: number; visibility?: number };
 
@@ -122,9 +124,13 @@ const SHADE_MAX = 1.6;
 const MOTIF_DISTANCE = 14;
 // Pose landmarks below this visibility are treated as missing
 const MIN_VISIBILITY = 0.3;
+// A shoulder width measured from the silhouette is kept within this range of the joint-to-joint width (the
+// estimate it replaces is 1.2x), so one misread edge can't throw off everything sized from it
+const MEASURED_SHOULDER_RANGE: [number, number] = [1.05, 1.4];
 // Garment-side pose only counts when the garment photo shows this much skin and face (a flat-lay can fool
 // the pose model)
 const MIN_GARMENT_SKIN_FRACTION = 0.01;
+const MIN_GARMENT_PART_FRACTION = 0.002;
 
 // --- small maths ---
 
@@ -344,6 +350,8 @@ function pushPullFill(values: Float32Array, known: Float32Array, w: number, h: n
 
 type Arm = { shoulder: Vec; elbow: Vec | null; wrist: Vec | null };
 type Leg = { hip: Vec; knee: Vec | null; ankle: Vec | null };
+export type CoveredSleeves = { left?: boolean; right?: boolean };
+type ArmSide = keyof CoveredSleeves;
 
 // The pose in pixels, sides named by image position (both photos face the camera, so image-left matches
 // image-left)
@@ -352,7 +360,7 @@ type Body = {
   hips: { left: Vec; right: Vec } | null;
   arms: { left: Arm; right: Arm };
   legs: { left: Leg; right: Leg } | null;
-  hands: Vec[];
+  hands: (Vec & { side: ArmSide })[];
   // The middle of the mouth (else the nose), for finding the neck
   mouth: Vec | null;
   // Shoulder width at the outside of the shoulders, and the direction down the body
@@ -380,10 +388,11 @@ function bodyFromPose(pose: Landmark[] | null, w: number, h: number): Body | nul
   const hips = hipPair.left && hipPair.right ? { left: hipPair.left, right: hipPair.right } : null;
   const shoulderMid = mid(shoulders.left, shoulders.right);
   const down = hips ? unit(sub(mid(hips.left, hips.right), shoulderMid)) : { x: 0, y: 1 };
-  const hands: Vec[] = [];
-  for (const i of [15, 16, 17, 18, 19, 20, 21, 22]) {
-    const v = at(i);
-    if (v) hands.push(v);
+  const hands: Body["hands"] = [];
+  for (const personLeft of [15, 17, 19, 21]) {
+    const pair = side(personLeft, personLeft + 1);
+    if (pair.left) hands.push({ ...pair.left, side: "left" });
+    if (pair.right) hands.push({ ...pair.right, side: "right" });
   }
   return {
     shoulders,
@@ -408,6 +417,19 @@ function bodyFromPose(pose: Landmark[] | null, w: number, h: number): Body | nul
     shoulderWidth: len(sub(shoulders.right, shoulders.left)) * 1.2,
     down,
   };
+}
+
+function bodyFromUsablePose(pose: Landmark[] | null, width: number, height: number): Body | null {
+  if (!pose) return null;
+  const missingLandmark = { x: 0, y: 0, visibility: 0 };
+  const usablePose = Array.from(pose, (point) => (
+    point && Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.visibility ?? 1)
+      ? point
+      : missingLandmark
+  ));
+  const body = bodyFromPose(usablePose, width, height);
+  if (!body || !Number.isFinite(body.shoulderWidth) || body.shoulderWidth < 1) return null;
+  return body;
 }
 
 // Where a garment's shoulders start on a body: the tops of the shoulders, out toward their tips (the joints
@@ -567,6 +589,20 @@ function repairShoulders(body: Body, human: Uint8Array, w: number, h: number) {
   body.shoulderWidth = len(sub(body.shoulders.right, body.shoulders.left)) * 1.2;
 }
 
+// Replaces the shoulder width's estimate (1.2x the joints, from bodyFromPose) with the width measured at the
+// outside of the shoulders on the silhouette, when both edges are found; kept within MEASURED_SHOULDER_RANGE
+// of the joints. Returns a note for the report.
+function measureShoulderWidth(body: Body, human: Uint8Array, w: number, h: number): string {
+  const joints = len(sub(body.shoulders.right, body.shoulders.left));
+  const edges = measureShoulderEdges(human, w, h, body.shoulders.left, body.shoulders.right);
+  if (!edges?.left || !edges.right) return `${Math.round(body.shoulderWidth)}px (estimated: edges not found)`;
+  const measured = len(sub(edges.right, edges.left));
+  const [low, high] = MEASURED_SHOULDER_RANGE;
+  body.shoulderWidth = Math.min(joints * high, Math.max(joints * low, measured));
+  const kept = body.shoulderWidth === measured ? "" : `, kept to ${Math.round(body.shoulderWidth)}px`;
+  return `${Math.round(measured)}px measured (${(measured / joints).toFixed(2)}x the joints${kept})`;
+}
+
 // Half the width of an arm's visible forearm: across the bone (elbow to wrist) at a few points along it, how
 // far skin reaches either side; the median, kept to a plausible range for the shoulders. Null when too little
 // of the forearm's skin shows to measure.
@@ -607,6 +643,136 @@ function segmentDistance(p: Vec, a: Vec, b: Vec) {
   const ab = sub(b, a);
   const t = Math.min(1, Math.max(0, dot(sub(p, a), ab) / Math.max(1e-9, dot(ab, ab))));
   return len(sub(p, add(a, scaleVec(ab, t))));
+}
+
+// The torso extends just outside the shoulder joints and hips.
+function bodyTorsoZone(body: Body) {
+  const shoulderWidth = body.shoulderWidth;
+  const across = unit(sub(body.shoulders.right, body.shoulders.left));
+  const top = add(mid(body.shoulders.left, body.shoulders.right), scaleVec(body.down, -shoulderWidth * 0.12));
+  const bottom = body.hips ? mid(body.hips.left, body.hips.right) : add(top, scaleVec(body.down, shoulderWidth * 1.3));
+  const topHalf = shoulderWidth * 0.52;
+  const bottomHalf = body.hips ? len(sub(body.hips.right, body.hips.left)) * 0.85 : shoulderWidth * 0.45;
+  const corners = [
+    add(top, scaleVec(across, -topHalf)),
+    add(top, scaleVec(across, topHalf)),
+    add(bottom, scaleVec(across, bottomHalf)),
+    add(bottom, scaleVec(across, -bottomHalf)),
+  ];
+  const contains = (point: Vec) => {
+    let sign = 0;
+    for (let i = 0; i < corners.length; i += 1) {
+      const a = corners[i];
+      const b = corners[(i + 1) % corners.length];
+      const cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+      if (cross === 0) continue;
+      const side = Math.sign(cross);
+      if (sign === 0) sign = side;
+      else if (side !== sign) return false;
+    }
+    return true;
+  };
+  return { top, bottom, halfWidth: (topHalf + bottomHalf) / 2, contains };
+}
+
+function softenArmEdges(data: Uint8ClampedArray, width: number, height: number) {
+  const selected = new Uint8Array(width * height);
+  for (let pixel = 0; pixel < selected.length; pixel += 1) {
+    selected[pixel] = data[pixel * 4 + 3] > 0 ? 1 : 0;
+  }
+  for (let pixel = 0; pixel < selected.length; pixel += 1) {
+    if (!selected[pixel]) continue;
+    const x = pixel % width;
+    const neighbors = (x > 0 ? selected[pixel - 1] : 0) +
+      (x < width - 1 ? selected[pixel + 1] : 0) +
+      (pixel >= width ? selected[pixel - width] : 0) +
+      (pixel < selected.length - width ? selected[pixel + width] : 0);
+    // Fade just inside the cutout so old clothing and the background stay out of the layer.
+    data[pixel * 4 + 3] *= 0.5 + neighbors / 8;
+  }
+}
+
+/** Original photo pixels to draw over a garment where bare forearms and hands are visible. */
+export function getVisibleArmLayer(
+  person: Pick<PhotoParse, "image" | "human" | "pose">,
+  { torsoOnly = false, preserveCrossedArmEdges = false, coveredSleeves }: {
+    torsoOnly?: boolean;
+    preserveCrossedArmEdges?: boolean;
+    coveredSleeves?: CoveredSleeves;
+  } = {},
+): RGBAImage | null {
+  const { image, human, pose } = person;
+  const { width, height, data } = image;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      human.length !== width * height || data.length !== human.length * 4) return null;
+
+  const body = bodyFromUsablePose(pose, width, height);
+  if (!body) return null;
+
+  const torso = torsoOnly ? bodyTorsoZone(body) : null;
+  const keepArmEdges = torsoOnly && preserveCrossedArmEdges;
+  const acrossTorso = { x: body.down.y, y: -body.down.x };
+  const sides: ArmSide[] = ["left", "right"];
+  const forearms = sides.flatMap((side) => {
+    const arm = body.arms[side];
+    const { shoulder, elbow, wrist } = arm;
+    if (!elbow || !wrist) return [];
+    const direction = sub(wrist, elbow);
+    const length = len(direction);
+    if (!Number.isFinite(length) || length < 4) return [];
+    const radius = forearmHalfWidth(arm, human, width, height, body.shoulderWidth)
+      ?? Math.max(1, body.shoulderWidth * 0.08);
+    if (torso) {
+      // A hanging arm can skim the sides of the torso. Require a bend inward before layering it.
+      const inward = dot(direction, acrossTorso) * (side === "left" ? 1 : -1);
+      const alongTorso = Math.abs(dot(direction, body.down));
+      if (inward < Math.max(radius, alongTorso / 2)) return [];
+      // Check whether the forearm crosses the torso without using the torso outline to crop it.
+      if (keepArmEdges && ![elbow, mid(elbow, wrist), wrist].some(torso.contains)) return [];
+    }
+    const elbowMargin = keepArmEdges ? radius * 0.35 : 0;
+    return [{ side, shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow: elbowMargin * length }];
+  });
+
+  const handRadius = body.shoulderWidth * 0.12;
+  const hands = torso
+    ? body.hands.filter((hand) => forearms.some(({ wrist }) => len(sub(hand, wrist)) <= handRadius * 2))
+    : body.hands;
+  const visibleForearms = forearms.filter(({ side }) => !coveredSleeves?.[side]);
+  const handZones = hands.map((hand) => ({
+    hand,
+    cuff: coveredSleeves?.[hand.side] ? forearms.find(({ side }) => side === hand.side) : undefined,
+  }));
+  if (!visibleForearms.length && !handZones.length) return null;
+
+  const layer = new Uint8ClampedArray(data.length);
+  let hasVisibleSkin = false;
+  for (let pixel = 0; pixel < human.length; pixel += 1) {
+    const offset = pixel * 4;
+    if (human[pixel] !== HUMAN_BODY_SKIN || data[offset + 3] === 0) continue;
+    const point = { x: pixel % width, y: Math.floor(pixel / width) };
+    if (torso && !keepArmEdges && !torso.contains(point)) continue;
+    // A fitted long sleeve ends at the wrist. Keep the hand beyond that line
+    // without letting its round mask put the old forearm back over the cuff.
+    const onArm = handZones.some(({ hand, cuff }) => len(sub(point, hand)) <= handRadius &&
+      (!cuff || dot(sub(point, cuff.wrist), cuff.direction) >= 0)) ||
+      visibleForearms.some(({ shoulder, elbow, wrist, direction, radius, elbowMargin, beforeElbow }) => {
+        // Keep a small round edge at a crossed elbow while excluding the rest of the upper arm.
+        if (dot(sub(point, elbow), direction) < -beforeElbow) return false;
+        const distance = segmentDistance(point, elbow, wrist);
+        return distance <= radius && distance <= segmentDistance(point, shoulder, elbow) + elbowMargin;
+      });
+    if (!onArm) continue;
+
+    layer[offset] = data[offset];
+    layer[offset + 1] = data[offset + 1];
+    layer[offset + 2] = data[offset + 2];
+    layer[offset + 3] = data[offset + 3];
+    hasVisibleSkin = true;
+  }
+  if (!hasVisibleSkin) return null;
+  if (keepArmEdges) softenArmEdges(layer, width, height);
+  return { data: layer, width, height };
 }
 
 // Where the body is under the clothes, roughly: the torso between shoulders and hips, and the limbs as
@@ -657,42 +823,17 @@ function bodyZones(body: Body, w: number, h: number, human?: Uint8Array) {
       }
     }
   }
-  // Torso: a quadrilateral from just outside and above the shoulder joints (over the tops of the shoulders)
-  // to just outside the hips
-  const across = unit(sub(body.shoulders.right, body.shoulders.left));
-  const sMid = add(mid(body.shoulders.left, body.shoulders.right), scaleVec(body.down, -sw * 0.12));
-  const torsoTop = [add(sMid, scaleVec(across, -sw * 0.52)), add(sMid, scaleVec(across, sw * 0.52))];
-  const hipMid = body.hips ? mid(body.hips.left, body.hips.right) : add(sMid, scaleVec(body.down, sw * 1.3));
-  const hipHalf = body.hips ? len(sub(body.hips.right, body.hips.left)) * 0.85 : sw * 0.45;
-  const torsoBottom = [add(hipMid, scaleVec(across, -hipHalf)), add(hipMid, scaleVec(across, hipHalf))];
-  const quad = [torsoTop[0], torsoTop[1], torsoBottom[1], torsoBottom[0]];
-  const inQuad = (p: Vec) => {
-    let sign = 0;
-    for (let i = 0; i < 4; i += 1) {
-      const a = quad[i];
-      const b = quad[(i + 1) % 4];
-      const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-      if (cross === 0) continue;
-      const s = Math.sign(cross);
-      if (sign === 0) sign = s;
-      else if (s !== sign) return false;
-    }
-    return true;
-  };
-  // The torso's centre line, for its roundness across
-  const torsoAxisTop = sMid;
-  const torsoAxisBottom = hipMid;
-  const torsoHalf = (sw * 0.52 + hipHalf) / 2;
+  const torso = bodyTorsoZone(body);
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
       const p = { x, y };
       const q = y * w + x;
       let round = 0;
-      if (inQuad(p)) {
+      if (torso.contains(p)) {
         inBody[q] = 1;
         inTorso[q] = 1;
         area[q] = 3;
-        round = curve(Math.min(torsoHalf, segmentDistance(p, torsoAxisTop, torsoAxisBottom)), torsoHalf * 1.15);
+        round = curve(Math.min(torso.halfWidth, segmentDistance(p, torso.top, torso.bottom)), torso.halfWidth * 1.15);
       }
       let armRound = -1;
       for (const c of capsules) {
@@ -867,7 +1008,13 @@ function waistLine(mask: Uint8Array, w: number, h: number, body: Body | null): (
 
 // Splits a photo's garments into parts. On a person (body given), garment pixels must not be skin, face or
 // hair; on a product photo, pixels the colour of a plain backdrop are dropped.
-function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, isPerson: boolean): Part[] {
+function extractParts(
+  parse: PhotoParse,
+  img: LinearImage,
+  body: Body | null,
+  isPerson: boolean,
+  { shirtOnly = false } = {},
+): Part[] {
   const { width: w, height: h } = parse.image;
   const n = w * h;
   const backdrop = isPerson
@@ -876,6 +1023,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   const keep = (p: number) => {
     const hc = parse.human[p];
     if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN || hc === HUMAN_HAIR) return false;
+    if (shirtOnly && hc === HUMAN_BACKGROUND) return false;
     return !backdrop?.[p];
   };
   const fam = familyMap(parse, keep);
@@ -933,6 +1081,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   for (let p = 0; p < n; p += 1) {
     if (fam[p] < 0) continue;
     const family = FAMILIES[fam[p]];
+    if (shirtOnly && family !== "upper" && family !== "sleeve") continue;
     const x = p % w;
     const y = (p - x) / w;
     switch (family) {
@@ -962,7 +1111,7 @@ function extractParts(parse: PhotoParse, img: LinearImage, body: Body | null, is
   }
 
   // Specks aren't parts
-  const minCount = n * 0.002;
+  const minCount = n * MIN_GARMENT_PART_FRACTION;
   const parts: Part[] = [];
   for (const [kind, entry] of masks) if (entry.count >= minCount) parts.push({ kind, ...entry });
   return parts;
@@ -1339,12 +1488,12 @@ function paintSkin(
   human: Uint8Array,
   zones: { skinRoundness: Float32Array },
   toSkin: Uint8Array,
-) {
+): boolean {
   const { width: w, height: h } = img;
   const n = w * h;
   let any = false;
   for (let p = 0; p < n; p += 1) if (toSkin[p]) any = true;
-  if (!any) return;
+  if (!any) return false;
 
   const shadeAt = (p: number) => 1 - SKIN_EDGE_SHADE + SKIN_EDGE_SHADE * zones.skinRoundness[p];
   const brightness = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -1410,6 +1559,7 @@ function paintSkin(
     const fallback = [0.6, 0.4, 0.3];
     for (let c = 0; c < 3; c += 1) out[p * 3 + c] = (count ? spread[p * 3 + c] : fallback[c]) * shade;
   }
+  return count > 0;
 }
 
 // A repeatable pseudo-random value in [-1, 1] for pixel (x, y)
@@ -1503,6 +1653,88 @@ function mirrorFill(
   return out;
 }
 
+function upperShoulderBand(body: Body) {
+  const shoulderLine = sub(body.shoulders.right, body.shoulders.left);
+  const shoulderSpan = len(shoulderLine);
+  const across = unit(shoulderLine);
+  const down = { x: -across.y, y: across.x };
+  const center = mid(body.shoulders.left, body.shoulders.right);
+  const tips = bodyShoulderPoints(body);
+  const halfWidth = len(sub(tips.right, tips.left)) / 2;
+
+  return (x: number, y: number) => {
+    const offset = sub({ x, y }, center);
+    const distanceAcross = Math.abs(dot(offset, across));
+    if (distanceAcross > halfWidth) return false;
+    const distanceDown = dot(offset, down);
+    // Shoulders rise toward the neck, beyond the flat top of the torso zone.
+    const rise = shoulderSpan * (0.2 + 0.1 * (1 - distanceAcross / halfWidth));
+    return distanceDown >= -rise && distanceDown <= shoulderSpan * 0.08;
+  };
+}
+
+/** Rebuild the photo behind its recognized shirt so a new garment can be drawn over it. */
+export function cleanOriginalShirt(person: PhotoParse): RGBAImage | null {
+  const { image, human, fashion, pose } = person;
+  const { width, height, data } = image;
+  const pixelCount = width * height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+      human.length !== pixelCount || fashion.length !== pixelCount || data.length !== pixelCount * 4) return null;
+
+  const body = bodyFromUsablePose(pose, width, height);
+  if (!body) return null;
+  repairShoulders(body, human, width, height);
+
+  const photo = toLinearImage(image);
+  const parts = extractParts(person, photo, body, true, { shirtOnly: true });
+  if (!parts.some((part) => part.kind === "torso")) return null;
+
+  const zones = bodyZones(body, width, height, human);
+  const inUpperShoulderBand = upperShoulderBand(body);
+  const toSkin = new Uint8Array(pixelCount);
+  const toBackground = new Uint8Array(pixelCount);
+  let shirtOverTorso = 0;
+  for (const part of parts) {
+    for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+      if (!part.mask[pixel] || data[pixel * 4 + 3] === 0) continue;
+      if (part.kind === "torso" && zones.inTorso[pixel]) shirtOverTorso += 1;
+      // Only selected original shirt fabric on the person can extend the skin fill.
+      const overBody = zones.inTorso[pixel] || zones.armSkin[pixel] || zones.legSkin[pixel] ||
+        (human[pixel] === HUMAN_CLOTHES && inUpperShoulderBand(pixel % width, Math.floor(pixel / width)));
+      if (overBody) toSkin[pixel] = 1;
+      else toBackground[pixel] = 1;
+    }
+  }
+  // Require a usable patch of recognized shirt over the posed torso.
+  if (shirtOverTorso < pixelCount * MIN_GARMENT_PART_FRACTION) return null;
+
+  const painted = photo.rgb.slice();
+  // The legacy try-on has a default skin color. Here the rebuilt photo needs a visible skin reference.
+  if (!paintSkin(painted, photo, human, zones, toSkin)) return null;
+
+  let background: Float32Array | null = null;
+  if (toBackground.includes(1)) {
+    const known = new Float32Array(pixelCount);
+    for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+      if (human[pixel] === HUMAN_BACKGROUND && data[pixel * 4 + 3] > 0 &&
+          !isGarmentClass(fashion[pixel]) && !DETAIL_CLASSES.has(fashion[pixel])) known[pixel] = 1;
+    }
+    if (!known.includes(1)) return null;
+    const nearbyColors = pushPullFill(photo.rgb, known, width, height);
+    background = mirrorFill(photo.rgb, known, toBackground, width, height, nearbyColors);
+  }
+
+  const cleaned = data.slice();
+  for (let pixel = 0; pixel < pixelCount; pixel += 1) {
+    const colors = toSkin[pixel] ? painted : toBackground[pixel] ? background : null;
+    if (!colors) continue;
+    for (let channel = 0; channel < 3; channel += 1) {
+      cleaned[pixel * 4 + channel] = linearToByte(colors[pixel * 3 + channel]);
+    }
+  }
+  return { data: cleaned, width, height };
+}
+
 // The top edge of a garment part once placed on the person (xf: garment photo -> person photo), per column
 // of the person photo: the highest placed pixel in each column, carried out flat past the part's sides
 function placedTopEdge(
@@ -1570,12 +1802,15 @@ export function tryOnGarment(person: PhotoParse, garment: PhotoParse): { image: 
   const body = bodyFromPose(person.pose, w, h);
   if (!body) throw new Error("No person found in the photo");
   repairShoulders(body, person.human, w, h);
+  report.notes.push(`person shoulders: ${measureShoulderWidth(body, person.human, w, h)}`);
   let garmentSkin = 0;
   for (let p = 0; p < gw * gh; p += 1) {
     const hc = garment.human[p];
     if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN) garmentSkin += 1;
   }
   const gBody = garmentSkin >= gw * gh * MIN_GARMENT_SKIN_FRACTION ? bodyFromPose(garment.pose, gw, gh) : null;
+  // (Measured the same way as the person's, so the two widths compare like for like)
+  if (gBody) report.notes.push(`garment model shoulders: ${measureShoulderWidth(gBody, garment.human, gw, gh)}`);
 
   const gParts = extractParts(garment, G, gBody, false);
   // (The neck opening is found on the torso as the garment photo shows it, before hidden areas are filled in:
