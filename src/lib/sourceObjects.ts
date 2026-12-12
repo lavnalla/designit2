@@ -62,6 +62,16 @@ const PERSON_SIDE = 384;
 const GARMENT_MERGE = 0.4;
 // The smallest object kept (fraction of the picture)
 const MIN_OBJECT = 0.002;
+// A photo with no person whose texture's answer has an object at least this big (fraction of the picture) is
+// checked with the clothing model: a garment on its own (a blouse on a hanger). The object is that garment if
+// at least GARMENT_MATCH of each is the other (not a necklace on a display bust the model calls a top) ...
+const GARMENT_ALONE = 0.15;
+const GARMENT_MATCH = 0.6;
+// ... and then is only what's within this far of the garment (fraction of the picture's longer side; the
+// model's outline is soft), with anything thinner than twice GARMENT_THIN still on it (a hanger's bar and
+// hooks, loose strings) taken off
+const GARMENT_REACH = 0.01;
+const GARMENT_THIN = 0.015;
 // With no plain background and no clothing: how busy the picture is, measured over this far (fraction of the
 // picture's longer side); the busy parts filled in and rounded off over this far
 const TEXTURE_WINDOW = 0.006;
@@ -610,6 +620,57 @@ function objectsFromClothing(classes: Uint8Array, w: number, h: number): Array<{
   return found;
 }
 
+// The texture's objects, those that are a garment on its own (as the clothing model sees it) trimmed to the
+// garment: what's with it in the picture but isn't it, a hanger, taken off. null if none is a garment.
+function garmentsAlone(
+  byTexture: Array<{ mask: Uint8Array; classId: number }>,
+  classes: Uint8Array,
+  w: number,
+  h: number,
+): Array<{ mask: Uint8Array; classId: number }> | null {
+  const n = w * h;
+  const side = Math.max(w, h);
+  const garments = objectsFromClothing(classes, w, h).filter((g) => g.classId <= LAST_GARMENT_CLASS);
+  let changed = false;
+  const found = byTexture.map(({ mask }) => {
+    let size = 0;
+    for (let p = 0; p < n; p += 1) size += mask[p];
+    if (size < n * GARMENT_ALONE) return { mask, classId: 0 };
+    for (const garment of garments) {
+      let garmentSize = 0;
+      let overlap = 0;
+      for (let p = 0; p < n; p += 1) {
+        garmentSize += garment.mask[p];
+        if (mask[p] && garment.mask[p]) overlap += 1;
+      }
+      if (overlap < size * GARMENT_MATCH || overlap < garmentSize * GARMENT_MATCH) continue;
+      // Near the garment ...
+      const near = grow(garment.mask, w, h, Math.max(1, Math.round(side * GARMENT_REACH)));
+      const trimmed = new Uint8Array(n);
+      for (let p = 0; p < n; p += 1) if (mask[p] && near[p]) trimmed[p] = 1;
+      // ... its thin parts off (what's left of it after shrinking, grown back) ...
+      const r = Math.max(2, Math.round(side * GARMENT_THIN));
+      const body = grow(shrink(trimmed, w, h, r), w, h, r);
+      // ... and only its biggest piece
+      const { labels, count } = labelParts(body, w, h);
+      if (!count) continue;
+      const sizes = new Int32Array(count + 1);
+      for (let p = 0; p < n; p += 1) sizes[labels[p]] += 1;
+      let biggest = 1;
+      for (let k = 2; k <= count; k += 1) if (sizes[k] > sizes[biggest]) biggest = k;
+      const main = new Uint8Array(n);
+      for (let p = 0; p < n; p += 1) if (labels[p] === biggest) main[p] = 1;
+      const edge = grow(main, w, h, 1);
+      const result = new Uint8Array(n);
+      for (let p = 0; p < n; p += 1) if (trimmed[p] && edge[p]) result[p] = 1;
+      changed = true;
+      return { mask: result, classId: garment.classId };
+    }
+    return { mask, classId: 0 };
+  });
+  return changed ? found : null;
+}
+
 // The object cut out of the full-size picture: its pixels where the mask is (the mask's edge softened by
 // being scaled up), cropped to it
 function cutOut(
@@ -789,6 +850,20 @@ export async function findSourceObjects(
   // (No person: the texture's answer stands, unless it's many pieces, which is a patterned garment broken up
   // (polka dots): then the clothing model has its say)
   if (!person && byTexture.length && byTexture.length < TEXTURE_PIECES) {
+    // (A big object might be a garment on its own, on a hanger or a stand: the clothing model tells it from
+    // what it hangs on)
+    const n = w * h;
+    const big = byTexture.some(({ mask }) => {
+      let size = 0;
+      for (let p = 0; p < n; p += 1) size += mask[p];
+      return size >= n * GARMENT_ALONE;
+    });
+    const classes = big ? await parseFashionClasses(parseCanvas).catch(() => null) : null;
+    const alone = classes ? garmentsAlone(byTexture, classes, w, h) : null;
+    if (alone) {
+      report("texture, a garment on its own", alone);
+      return toObjects(img, alone, w, h);
+    }
     report("texture", byTexture);
     return early;
   }

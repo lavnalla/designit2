@@ -349,7 +349,8 @@ const DEFAULT_MESH_PATTERN = {
 
 // designToOpen: a submitted design being opened (its id), which the Studio places on its workspace
 export function Studio({ onBack, designToOpen }: { onBack: () => void; designToOpen?: string | null }) {
-  const [showSourceWindow, setShowSourceWindow] = useState(false);
+  // Open from the start, so choosing a source image is the first thing the studio offers
+  const [showSourceWindow, setShowSourceWindow] = useState(true);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showTopPanelMenu, setShowTopPanelMenu] = useState(false);
   const isProcessingRef = useRef(false);
@@ -1188,7 +1189,6 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
   );
   // Arm/body/neck/shoulders outline saved from GarmentPartPainter
   const [garmentPartMask, setGarmentPartMask] = useState<string | null>(null);
-  const [showWelcomePrompt, setShowWelcomePrompt] = useState(true);
 
   const [mounted, setMounted] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -8043,80 +8043,6 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
         {/* (min-w-0: as wide as the space it's given, not its contents, so a workspace wider than the screen
             scrolls across inside it instead of being cut off) */}
         <main className="flex-1 min-w-0 bg-[#F9F9FB] relative overflow-visible">
-          {showWelcomePrompt && (
-            <div className="absolute inset-0 z-[120] flex items-center justify-center px-8 pointer-events-none">
-              <div className="pointer-events-auto max-w-3xl text-center">
-                <p className="text-xs font-black uppercase tracking-[0.34em] text-amber-600/90">
-                  Start Here
-                </p>
-                <p className="mt-3 text-base font-semibold leading-8 text-slate-600 sm:text-lg">
-                  Click <span className="font-black text-slate-900">S</span> on
-                  the left to choose a source image, then build your design with
-                  the <span className="font-black text-slate-900">Pen</span> and{" "}
-                  <span className="font-black text-slate-900">Shapes</span>{" "}
-                  tools. Turn on the dots to reshape the image by dragging its
-                  points, use{" "}
-                  <span className="font-black text-slate-900">Help</span> for a
-                  guided walkthrough, or press{" "}
-                  <span className="font-black text-slate-900">Get Started</span>{" "}
-                  to jump straight into the canvas.
-                </p>
-                <div className="mt-4 rounded-[1.5rem] border border-sky-200 bg-white/80 p-4 text-left shadow-sm backdrop-blur-sm">
-                  <p className="text-[10px] font-black uppercase tracking-[0.24em] text-sky-700">
-                    Browser Extension CTA
-                  </p>
-                  <p className="mt-2 text-sm font-semibold leading-6 text-slate-700 sm:text-[15px]">
-                    Turn Studio into a browser workflow: click the extension
-                    icon on blocked pages to start Capture Area mode, or
-                    right-click directly on standard images to open them in
-                    Studio Source.
-                  </p>
-                  <p className="mt-2 text-xs leading-5 text-slate-500">
-                    Extension target:{" "}
-                    <span className="font-black text-slate-700">
-                      https://idesignits.com/studio?source=image-url
-                    </span>
-                  </p>
-                </div>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                  <a
-                    href="/extension-download"
-                    className="rounded-full border border-sky-400 bg-sky-600 px-4 py-2 text-[10px] font-black uppercase tracking-[0.22em] text-white shadow-sm transition-colors hover:bg-sky-500"
-                  >
-                    Add Browser Extension
-                  </a>
-                  <a
-                    href="/designit-extension/manifest.json"
-                    className="rounded-full border border-slate-300 bg-white px-4 py-2 text-[10px] font-black uppercase tracking-[0.22em] text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    View Extension Files
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => setShowWelcomePrompt(false)}
-                    className="rounded-full border border-amber-300 bg-amber-100/90 px-4 py-2 text-[10px] font-black uppercase tracking-[0.22em] text-amber-900 shadow-sm backdrop-blur-sm transition-colors hover:bg-amber-200"
-                  >
-                    Get Started
-                  </button>
-                  <button
-                    type="button"
-                    onClick={runTutorial}
-                    className="rounded-full border border-sky-300 bg-white/85 px-4 py-2 text-[10px] font-black uppercase tracking-[0.22em] text-sky-800 shadow-sm backdrop-blur-sm transition-colors hover:bg-sky-50"
-                  >
-                    Help
-                  </button>
-                  <Link
-                    href="/studio?source=https%3A%2F%2Fimages.unsplash.com%2Fphoto-1521572267360-ee0c2909d518%3Fauto%3Dformat%26fit%3Dcrop%26w%3D900%26q%3D80"
-                    className="rounded-full border border-slate-300 bg-slate-900/90 px-4 py-2 text-[10px] font-black uppercase tracking-[0.22em] text-white shadow-sm transition-colors hover:bg-slate-800"
-                  >
-                    Test Source Link
-                  </Link>
-                </div>
-              </div>
-            </div>
-          )}
           {ghostCursor.active && (
             <div
               className="fixed z-[1000] transition-all duration-700 ease-in-out flex flex-col items-center"
