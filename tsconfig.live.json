@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": ["next-env.d.ts", "src/tryon/**/*.ts", "src/components/LiveGarmentTryOn.tsx", "src/components/GarmentAnchorEditor.tsx", "app/tryon/page.tsx", "src/components/TryOnWorkspace.tsx"],
+  "exclude": ["node_modules", ".next", "public"]
+}

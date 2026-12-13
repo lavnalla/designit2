@@ -46,3 +46,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated from the pinned OpenCV dependency by sync:opencv
+/public/static-libs/opencv/

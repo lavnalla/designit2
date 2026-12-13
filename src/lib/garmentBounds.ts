@@ -670,7 +670,7 @@ function createTorsoMask({ data, width, height }: GarmentMask): Uint8Array {
 }
 //adapted from garmentNeckPoints() in photoTryOn.ts
 //finds the left and right edges of the neckline opening.
-function findGarmentNeckPoints(torso: Uint8Array, w: number, h: number): GarmentAnchorPoints["neckline"] {
+export function findGarmentNeckPoints(torso: Uint8Array, w: number, h: number): GarmentAnchorPoints["neckline"] {
   let top = h;
   let bottom = -1;
   let minX = w;
@@ -986,6 +986,11 @@ export async function extractGarmentShapeProfiles(maskDataUrl: string): Promise<
 /** Decode the editor's saved mask once for measurement and mesh sampling. */
 export async function measureGarmentMask(maskDataUrl: string): Promise<GarmentMeasurements> {
   const mask = await readGarmentMask(maskDataUrl);
+  return measureGarmentPixels(mask);
+}
+
+/** Shared with the OpenCV worker; no DOM or repeated PNG decoding required. */
+export function measureGarmentPixels(mask: GarmentMask): GarmentMeasurements {
   const torso = createTorsoMask(mask);
   const anchors = measureAnchors(torso, mask.width, mask.height);
   const bounds = measureBounds(mask);

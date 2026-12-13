@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import Script from 'next/script';
 import BodySilhouetteComponent from './BodySilhouette';
 
 export default function BodySilhouetteView() {
+  const [tfReady, setTfReady] = useState(false);
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const trackerRef = useRef(null);
@@ -53,6 +55,9 @@ export default function BodySilhouetteView() {
   }, []);
 
   return (
+    <>
+    <Script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.11.0/dist/tf.min.js" strategy="afterInteractive" onReady={() => setTfReady(true)} />
+    {tfReady && <Script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.0/dist/body-pix.min.js" strategy="afterInteractive" />}
     <div style={{ position: 'relative', width: '640px', height: '480px' }}>
       <video
         ref={videoRef}
@@ -82,5 +87,6 @@ export default function BodySilhouetteView() {
         }}
       />
     </div>
+    </>
   );
 }

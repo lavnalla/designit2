@@ -11,7 +11,7 @@ import * as THREE from "three";
 // Render the real page's initial state. The painter is not open in this state;
 // substituting its module keeps this test independent of model/browser downloads.
 const require = createRequire(import.meta.url);
-const source = readFileSync(new URL("../app/overlay-warp/page.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../src/components/PhotoGarmentTryOn.tsx", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
 });

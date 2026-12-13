@@ -17,7 +17,7 @@ const IMAGE_STD = [0.229, 0.224, 0.225];
 
 // Same class-id mapping as the original Python script.
 const ARM_CLASS_IDS = new Set([32]); // sleeve
-const BODY_CLASS_IDS = new Set([1, 2, 3, 4, 5, 6, 10, 11, 12, 13]); // shirt/top/sweater/cardigan/jacket/vest/coat/dress/jumpsuit/cape
+const BODY_CLASS_IDS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]); // upper garments, trousers, shorts, skirts, dresses and jumpsuits
 const NECK_CLASS_IDS = new Set([29, 34]); // collar, neckline
 const SHOULDER_CLASS_IDS = new Set([31]); // epaulette (only shoulder-ish class this model has)
 
