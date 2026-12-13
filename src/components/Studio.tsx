@@ -5,7 +5,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import NecklaceTryOn from "./NecklaceTryOn";
-import LiveGarmentTryOn from "./LiveGarmentTryOn";
+import TryOnWorkspace from "./TryOnWorkspace";
 import GarmentPartPainter from "./GarmentPartPainter";
 import ProcessingHourglass, { waitForPaint } from "./ProcessingHourglass";
 import AdSlot from "./AdSlot";
@@ -12782,12 +12782,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-3 sm:px-5 py-3 border-b border-slate-200 bg-white/95 backdrop-blur rounded-t-2xl">
                   <div>
                     <h3 className="text-xs sm:text-sm font-black uppercase tracking-wide text-slate-800">
-                      {tryOnSource === "webcam"
+                      {tryOnMode === "garment" ? "Garment Try-On" : tryOnSource === "webcam"
                         ? "Live Device Try-On"
                         : "Photo Try-On"}
                     </h3>
                     <p className="text-[10px] sm:text-xs text-slate-500">
-                      {tryOnSource === "webcam"
+                      {tryOnMode === "garment" ? "Live and photo fitting with your Studio design" : tryOnSource === "webcam"
                         ? "Full-screen webcam preview with mobile scrolling support"
                         : "Upload a photo of yourself to preview the design"}
                     </p>
@@ -12812,12 +12812,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 >
                   {renderedWorkspaceImg ? (
                     <div className="w-full max-w-5xl mx-auto">
-                      {tryOnMode === "garment" ? <LiveGarmentTryOn
+                      {tryOnMode === "garment" ? <TryOnWorkspace
                         key={`mesh-${renderedWorkspaceImg.length}-${renderedWorkspaceImg.slice(-64)}`}
+                        embedded
                         selectedImageSrc={renderedWorkspaceImg}
-                        inputSource={tryOnSource}
+                        initialMode={tryOnSource === "photo" ? "photo" : "live"}
                         partMaskSrc={garmentPartMask}
-                        onClose={() => { setShowTryOn(false); setRenderedWorkspaceImg(null); }}
                       /> : <NecklaceTryOn
                         key={`${renderedWorkspaceImg.length}-${renderedWorkspaceImg.slice(-64)}`}
                         selectedImageSrc={renderedWorkspaceImg}

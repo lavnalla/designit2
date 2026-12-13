@@ -14,6 +14,7 @@ type Garment = ImageSize & { shoulders?: PointPair | null; rows: readonly Garmen
 type LengthWarp = { scale: number; anchor?: { y: number; shoulderLineSlope: number } };
 type WaistWidthBand = { shoulderLineAtCenter: number; shoulderLineSlope: number; hemPosition: number };
 
+const SHOULDER_LIFT = 0.04;
 const MAX_AUTOMATIC_WAIST_NARROWING = 0.27;
 const MAX_AUTOMATIC_WAIST_WIDENING = 0.18;
 const HEM_WAIST_WEIGHT = 0.8;
@@ -35,6 +36,14 @@ function measuredShoulders(garment: Garment) {
   if (!pair || pair.right.x - pair.left.x < 1) return null;
   const inside = (p: Point) => p.x >= 0 && p.x <= garment.width && p.y >= 0 && p.y <= garment.height;
   return inside(pair.left) && inside(pair.right) ? pair : null;
+}
+
+/** Place the shirt seam slightly above the detected shoulders without changing its tilt. */
+export function liftShirtShoulders(shoulders: PointPair, preview: ImageSize): PointPair {
+  const { left, right } = shoulders;
+  const span = Math.hypot((right.x - left.x) * preview.width, (right.y - left.y) * preview.height);
+  const lift = SHOULDER_LIFT * span / preview.height;
+  return { left: { x: left.x, y: left.y - lift }, right: { x: right.x, y: right.y - lift } };
 }
 
 function usableShoulderEdges(person: PersonLandmarks, preview: ImageSize): PointPair | null {
@@ -94,7 +103,7 @@ function getWaistFit(
 export function getLandmarkTorsoFit(person: PersonLandmarks, preview: ImageSize, garment: Garment) {
   const shirtShoulders = measuredShoulders(garment);
   const shoulderEdges = shirtShoulders && usableShoulderEdges(person, preview);
-  const targetShoulders = shoulderEdges || person.shoulders;
+  const targetShoulders = liftShirtShoulders(shoulderEdges || person.shoulders, preview);
   const placement = getShoulderAlignment(preview.width, preview.height, garment.width, garment.height, targetShoulders, shirtShoulders);
   const hipCenter = person.hips.left && person.hips.right
     ? midpoint(person.hips.left, person.hips.right)

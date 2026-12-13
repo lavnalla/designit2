@@ -11,7 +11,7 @@ const hook = registerHooks({
     return nextResolve(path, context);
   },
 });
-const { getLandmarkTorsoFit, getLandmarkWaistWeight, photoPointToGarment } = await import(torsoModule.href);
+const { getLandmarkTorsoFit, getLandmarkWaistWeight, liftShirtShoulders, photoPointToGarment } = await import(torsoModule.href);
 hook.deregister();
 
 const preview = { width: 600, height: 800 };
@@ -37,6 +37,10 @@ function assertClose(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-8, `Expected ${actual} to be close to ${expected}`);
 }
 
+function shoulderLiftPixels({ left, right }, size = preview) {
+  return 0.04 * Math.hypot((right.x - left.x) * size.width, (right.y - left.y) * size.height);
+}
+
 function warpAndPlace(point, fit, shirt = garment) {
   const aspect = shirt.height / shirt.width;
   const x = (point.x - shirt.width / 2) / shirt.width;
@@ -57,7 +61,7 @@ function warpAndPlace(point, fit, shirt = garment) {
   };
 }
 
-test("the shirt follows measured shoulder edges, reaches the hips, and uses the detected waist width", () => {
+test("the shirt reaches the hips while fitting the lifted shoulder edges and waist", () => {
   const fit = getLandmarkTorsoFit(landmarks, preview, garment);
   assert.equal(fit.usesShoulderEdges, true);
   assert.equal(fit.usesHips, true);
@@ -68,7 +72,7 @@ test("the shirt follows measured shoulder edges, reaches the hips, and uses the 
   for (const side of ["left", "right"]) {
     const shoulder = warpAndPlace(garment.shoulders[side], fit);
     assertClose(shoulder.x, landmarks.shoulderEdges[side].x * preview.width);
-    assertClose(shoulder.y, landmarks.shoulderEdges[side].y * preview.height);
+    assertClose(shoulder.y, landmarks.shoulderEdges[side].y * preview.height - shoulderLiftPixels(landmarks.shoulderEdges));
   }
   assertClose(warpAndPlace({ x: 200, y: 360 }, fit).y, landmarks.hips.left.y * preview.height);
 
@@ -80,7 +84,7 @@ test("the shirt follows measured shoulder edges, reaches the hips, and uses the 
   assertClose(waistLeft.y, landmarks.waist.left.y * preview.height);
 });
 
-test("waist and hem changes leave both tilted shoulders pinned", () => {
+test("waist, hem and manual length changes leave both tilted shoulders pinned", () => {
   const shirt = { ...garment, shoulders: { left: { x: 100, y: 75 }, right: { x: 300, y: 62 } } };
   const person = {
     ...landmarks,
@@ -91,16 +95,32 @@ test("waist and hem changes leave both tilted shoulders pinned", () => {
     waist: { left: { x: 0.42, y: 0.43 }, right: { x: 0.58, y: 0.44 } },
   };
   const fit = getLandmarkTorsoFit(person, preview, shirt);
+  const manual = { ...fit, lengthWarp: { ...fit.lengthWarp, scale: 1.15 } };
+  const lift = shoulderLiftPixels(person.shoulders);
   assert.ok(fit.usesWaist && fit.usesHips);
   for (const side of ["left", "right"]) {
     const placed = warpAndPlace(shirt.shoulders[side], fit, shirt);
+    const manuallyPlaced = warpAndPlace(shirt.shoulders[side], manual, shirt);
     assertClose(placed.x, person.shoulders[side].x * preview.width);
-    assertClose(placed.y, person.shoulders[side].y * preview.height);
-    const inverse = photoPointToGarment(person.shoulders[side], preview, shirt, fit.placement);
+    assertClose(placed.y, person.shoulders[side].y * preview.height - lift);
+    assertClose(manuallyPlaced.x, placed.x);
+    assertClose(manuallyPlaced.y, placed.y);
+    const target = { x: person.shoulders[side].x, y: person.shoulders[side].y - lift / preview.height };
+    const inverse = photoPointToGarment(target, preview, shirt, fit.placement);
     assertClose(inverse.x, shirt.shoulders[side].x);
     assertClose(inverse.y, shirt.shoulders[side].y);
   }
   assertClose(warpAndPlace({ x: 200, y: 360 }, fit, shirt).y, 0.52 * preview.height);
+});
+
+test("the shoulder lift follows the preview scale and preserves both width and tilt", () => {
+  const shoulders = { left: { x: 0.33, y: 0.24 }, right: { x: 0.65, y: 0.29 } };
+  const lifted = liftShirtShoulders(shoulders, preview);
+  assert.deepEqual(liftShirtShoulders(shoulders, { width: 300, height: 400 }), lifted);
+  for (const side of ["left", "right"]) {
+    assertClose(lifted[side].x, shoulders[side].x);
+    assertClose((shoulders[side].y - lifted[side].y) * preview.height, shoulderLiftPixels(shoulders));
+  }
 });
 
 test("automatic waist shaping is gentle and keeps part of the fitted width at the hem", () => {
@@ -139,7 +159,10 @@ test("missing garment regions and partial or clamped points fall back to the sho
   assert.equal(missingMask.usesShoulderEdges, false);
   assert.equal(missingMask.usesHips, false);
   assert.equal(missingMask.usesWaist, false);
-  assert.deepEqual(missingMask.placement, getShoulderAlignment(600, 800, 400, 400, landmarks.shoulders));
+  const unlifted = getShoulderAlignment(600, 800, 400, 400, landmarks.shoulders);
+  assertClose(missingMask.placement.y, unlifted.y - shoulderLiftPixels(landmarks.shoulders) / preview.height);
+  assertClose(missingMask.placement.scale, unlifted.scale);
+  assert.equal(missingMask.lengthWarp.scale, 1);
 
   const partial = getLandmarkTorsoFit({
     ...landmarks,
@@ -152,5 +175,5 @@ test("missing garment regions and partial or clamped points fall back to the sho
   assert.equal(partial.usesWaist, false);
   assert.equal(partial.lengthWarp.scale, 1);
   assert.equal(partial.waistNarrowing, 0);
-  assert.deepEqual(partial.placement, getShoulderAlignment(600, 800, 400, 400, landmarks.shoulders, garment.shoulders));
+  assert.deepEqual(partial.placement, getShoulderAlignment(600, 800, 400, 400, liftShirtShoulders(landmarks.shoulders, preview), garment.shoulders));
 });
