@@ -147,10 +147,10 @@ export default function LandingPage() {
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link
-                href="/studio"
+                href="/tryon?mode=photo"
                 className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#c9973b] via-[#f3d98b] to-[#c9973b] px-5 py-3 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a] shadow-[0_10px_40px_rgba(212,166,74,0.35)] transition-transform hover:scale-[1.03]"
               >
-                Start designing <ArrowRight size={14} />
+                Start try-on <ArrowRight size={14} />
               </Link>
               <a
                 href="#how-it-works"
@@ -159,6 +159,9 @@ export default function LandingPage() {
                 See how it works
               </a>
             </div>
+            <p className="mt-3 text-xs text-slate-600">
+              Want to edit a design first? <Link href="/studio" className="rounded underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#a37625]">Open design editor</Link>
+            </p>
             <div className="mt-4 flex flex-wrap gap-3" aria-label="Try on a garment">
               <Link href="/tryon?mode=live" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#0f1a3a] px-5 py-3 text-[10px] font-black uppercase tracking-[0.16em] text-[#f3d98b] transition-colors hover:bg-[#24365b] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#a37625]"><Camera size={14} aria-hidden />Live Try-On</Link>
               <Link href="/tryon?mode=photo" className="inline-flex min-h-11 items-center gap-2 rounded-full border border-[#a37625]/60 bg-white px-5 py-3 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a] transition-colors hover:bg-[#faf6ec] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#a37625]"><ScanSearch size={14} aria-hidden />Photo Try-On</Link>
@@ -296,8 +299,8 @@ export default function LandingPage() {
           </div>
 
           <div className="mt-20 flex justify-center">
-            <Link href="/studio" className={goldButton}>
-              Open the studio <ArrowRight size={15} />
+            <Link href="/tryon?mode=photo" className={goldButton}>
+              Open try-on <ArrowRight size={15} />
             </Link>
           </div>
         </div>
@@ -421,8 +424,8 @@ export default function LandingPage() {
             Your next look starts <span className="text-gold-shimmer italic">with a picture.</span>
           </h2>
           <div className="mt-10 flex justify-center">
-            <Link href="/studio" className={goldButton}>
-              Start designing, free <ArrowRight size={15} />
+            <Link href="/tryon?mode=photo" className={goldButton}>
+              Try it on, free <ArrowRight size={15} />
             </Link>
           </div>
         </div>

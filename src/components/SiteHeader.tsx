@@ -10,6 +10,7 @@ const NAV_LINKS = [
   { href: "/blog", label: "Blog" },
   { href: "/community", label: "Community" },
   { href: "/my-designs", label: "My Designs" },
+  { href: "/studio", label: "Design Editor" },
   { href: "/about", label: "About" },
   { href: "/contact", label: "Contact" },
   { href: "/privacy-policy", label: "Privacy" },
@@ -72,10 +73,10 @@ export default function SiteHeader() {
             );
           })}
           <Link
-            href="/studio"
+            href="/tryon?mode=photo"
             className="bg-black px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white transition-colors hover:bg-slate-800"
           >
-            Make a Design
+            Try It On
           </Link>
         </div>
 
@@ -96,11 +97,11 @@ export default function SiteHeader() {
               );
             })}
             <Link
-              href="/studio"
+              href="/tryon?mode=photo"
               onClick={() => setMobileMenuOpen(false)}
               className="mt-2 inline-flex items-center justify-center bg-black px-4 py-3 text-[10px] font-black uppercase tracking-[0.12em] text-white transition-colors hover:bg-slate-800"
             >
-              Make a Design
+              Try It On
             </Link>
           </div>
         )}

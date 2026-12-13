@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useRef, useState, type KeyboardEvent } from "react";
 
 const LiveTryOn = dynamic(() => import("./LiveGarmentTryOn"), { ssr: false, loading: () => <p role="status">Loading live try-on…</p> });
@@ -11,7 +12,12 @@ export type TryOnMode = "live" | "photo";
 export default function TryOnWorkspace({ initialMode = "live", embedded = false, selectedImageSrc, partMaskSrc = null }: {
   initialMode?: TryOnMode; embedded?: boolean; selectedImageSrc?: string; partMaskSrc?: string | null;
 }) {
-  const [mode, setMode] = useState<TryOnMode>(initialMode);
+  const [embeddedMode, setMode] = useState<TryOnMode>(initialMode);
+  const searchParams = useSearchParams();
+  // Standalone navigation and the global header must agree with the URL, even when a
+  // Next.js navigation reuses this component. The Studio's tabs remain local to its modal.
+  const requestedMode = searchParams.get("mode");
+  const mode: TryOnMode = embedded ? embeddedMode : requestedMode === null ? initialMode : requestedMode === "photo" ? "photo" : "live";
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const modes: TryOnMode[] = ["live", "photo"];
   function choose(next: TryOnMode) {
@@ -28,7 +34,7 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
   const Container = embedded ? "div" : "main";
   return <Container data-testid="tryon-workspace" className={`${embedded ? "p-2 sm:p-4" : "min-h-screen px-4 pb-14 pt-8 sm:px-8"} bg-[#faf8f4] text-[#0f1a3a]`}>
     <div className="mx-auto max-w-6xl">
-      {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3 text-sm"><Link href="/" className="rounded underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4">← Home</Link><Link href="/studio" className="underline underline-offset-4">Open design studio</Link></div>}
+      {!embedded && <div className="mb-6 flex flex-wrap items-center justify-between gap-3 text-sm"><Link href="/" className="rounded underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-4">← Home</Link><Link href="/studio" className="underline underline-offset-4">Open design editor</Link></div>}
       <p className="text-xs font-bold uppercase tracking-[0.24em] text-[#8a641f]">Your virtual fitting room</p>
       <h1 className="mt-3 font-serif text-4xl sm:text-5xl">See it on you.</h1>
       <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">Choose a camera or video preview, or use the original photo fitting workspace with garment regions, body detection and JSON controls.</p>
