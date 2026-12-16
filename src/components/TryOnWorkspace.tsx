@@ -25,6 +25,8 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
   const garmentSrc = extracted?.src ?? selectedImageSrc;
   // (The extracted garment's detected parts, back neck and inside back included, for fitting)
   const garmentMaskSrc = extracted ? extracted.maskSrc : selectedImageSrc ? partMaskSrc : null;
+  // In the Studio its design is the garment: no picking one again
+  const studioGarment = embedded && !!selectedImageSrc;
   const searchParams = useSearchParams();
   // Standalone navigation and the global header must agree with the URL, even when a
   // Next.js navigation reuses this component. The Studio's tabs remain local to its modal.
@@ -55,7 +57,7 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
       </div>
       {showDetector && <Detector selectedSrc={extracted?.src ?? null} onSelect={setExtracted} file={garmentFile} />}
       {modes.map((value) => <section key={value} hidden={mode !== value} id={`tryon-panel-${value}`} role="tabpanel" aria-labelledby={`tryon-tab-${value}`} tabIndex={0} className="rounded-2xl border border-[#c9973b]/25 bg-white p-3 shadow-sm sm:p-6">
-        {mode === value && (value === "live" ? <LiveTryOn selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} /> : <PhotoTryOn embedded selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} />)}
+        {mode === value && (value === "live" ? <LiveTryOn selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} studioGarment={studioGarment} /> : <PhotoTryOn embedded selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} studioGarment={studioGarment} />)}
       </section>)}
       <p className="mt-4 text-xs text-slate-600">Switching modes releases the camera and clears that mode’s unsaved preview. Save your image or JSON first.</p>
     </div>
