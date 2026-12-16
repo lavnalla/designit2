@@ -23,6 +23,8 @@ export type SourceObject = {
   label: string;
   // The clothing model's class for it (0 when it couldn't tell)
   classId: number;
+  // Found by the jewellery pass: jewellery (worn as a necklace or earrings, not a garment)
+  jewellery?: boolean;
   // The object cut out, a PNG data URL
   imageDataUrl: string;
   // Where it is in the picture (its own pixels)
@@ -741,13 +743,13 @@ function cutOut(
 // Item 2 ...), and repeated names too (Shoe 1, Shoe 2)
 function toObjects(
   img: HTMLImageElement,
-  found: Array<{ mask: Uint8Array; classId: number }>,
+  found: Array<{ mask: Uint8Array; classId: number; jewellery?: boolean }>,
   w: number,
   h: number,
 ): SourceObject[] {
   const fit = w / img.naturalWidth;
   const objects: Array<SourceObject & { order: number }> = [];
-  for (const { mask, classId } of found) {
+  for (const { mask, classId, jewellery } of found) {
     const box = { minX: w, minY: h, maxX: -1, maxY: -1 };
     let pixels = 0;
     for (let p = 0; p < w * h; p += 1) {
@@ -766,6 +768,7 @@ function toObjects(
       id: `object-${objects.length}-${Date.now()}`,
       label: CLASS_NAMES[classId] ?? "",
       classId,
+      ...(jewellery ? { jewellery } : {}),
       imageDataUrl: dataUrl,
       bounds,
       pixelCount: Math.round(pixels / (fit * fit)),
@@ -785,6 +788,7 @@ function toObjects(
       id: o.id,
       label,
       classId: o.classId,
+      ...(o.jewellery ? { jewellery: true } : {}),
       imageDataUrl: o.imageDataUrl,
       bounds: o.bounds,
       pixelCount: o.pixelCount,
@@ -1299,7 +1303,7 @@ export async function findSourceObjects(
     // (A garment after the jewellery, unless it's mostly jewellery found already: necklaces on a display bust
     // the clothing model calls a top, their pendants trimmed off)
     const garments = (alone ?? []).filter(({ mask, classId }) => classId > 0 && jewelShare(mask) < GARMENT_IS_JEWELLERY);
-    const found = [...(jewels.length ? jewels : byTexture), ...garments];
+    const found = [...(jewels.length ? jewels.map((jewel) => ({ ...jewel, jewellery: true })) : byTexture), ...garments];
     report(`${jewels.length ? "jewellery" : "texture"}${garments.length ? ", and a garment on its own" : ""}`, found);
     return toObjects(img, found, w, h);
   }
@@ -1322,12 +1326,24 @@ export function preloadSourceObjectModels() {
 
 // What a design is worn as, for the try-on: a garment if the clothing model sees clothing (its classes up to
 // LAST_GARMENT_CLASS, Cape) in at least WEARABLE_GARMENT of what's in the picture; else jewellery: a pair side by
-// side (two pieces, the smaller at least WEARABLE_PAIR of the larger) or one taller than NECKLACE_WIDE allows are
-// earrings, one wider is a necklace. Pieces under WEARABLE_SPECK of what's there don't count; a near-white pixel
+// side (two pieces, the smaller at least WEARABLE_PAIR of the larger) are earrings, one piece a necklace or
+// earrings by its shape (NECKLACE_...). Pieces under WEARABLE_SPECK of what's there don't count; a near-white pixel
 // (over WEARABLE_WHITE in each channel) is background
-const WEARABLE_GARMENT = 0.35;
+const WEARABLE_GARMENT = 0.4;
+// ... unless this much of that is detail (a necklace about all of it, a printed blouse two thirds)
+const WEARABLE_JEWEL_DETAIL = 0.85;
+// ... or, in a whole photo (this much of it not plain white), this much
+const WEARABLE_WHOLE_PHOTO = 0.6;
+const WEARABLE_GARMENT_IN_PHOTO = 0.15;
 const WEARABLE_PAIR = 0.4;
-const NECKLACE_WIDE = 1.15;
+// A necklace: in the middle of it (this part of its width), less than NECKLACE_ROOM filled in its top
+// NECKLACE_TOP, and at least NECKLACE_LOW filled below NECKLACE_BOTTOM (necklaces none and three quarters; a
+// touching pair of earrings a sixth)
+const NECKLACE_MIDDLE = [0.4, 0.6];
+const NECKLACE_TOP = 0.3;
+const NECKLACE_ROOM = 0.15;
+const NECKLACE_BOTTOM = 0.75;
+const NECKLACE_LOW = 0.4;
 const WEARABLE_SPECK = 0.05;
 const WEARABLE_WHITE = 235;
 const WEARABLE_SIDE = 384;
@@ -1335,7 +1351,9 @@ const WEARABLE_SIDE = 384;
 export type Wearable = "garment" | "necklace" | "earrings";
 
 /** Whether a design (a PNG, see-through or on white) is a garment, a necklace or earrings. */
-export async function guessWearable(src: string): Promise<Wearable> {
+export async function guessWearable(src: string, known?: "garment" | "jewellery"): Promise<Wearable> {
+  // (Known from the Source window: a garment, or jewellery to tell a necklace from earrings by its shape)
+  if (known === "garment") return "garment";
   const img = await loadImage(src);
   const fit = Math.min(1, WEARABLE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
   const w = Math.max(1, Math.round(img.naturalWidth * fit));
@@ -1360,11 +1378,21 @@ export async function guessWearable(src: string): Promise<Wearable> {
   }
   if (!total) return "garment";
 
-  const classes = await parseFashionClasses(canvas).catch(() => null);
+  const classes = known === "jewellery" ? null : await parseFashionClasses(canvas).catch(() => null);
   if (classes) {
     let garment = 0;
-    for (let p = 0; p < n; p += 1) if (content[p] && classes[p] >= 1 && classes[p] <= LAST_GARMENT_CLASS) garment += 1;
-    if (garment >= total * WEARABLE_GARMENT) return "garment";
+    let garmentDetail = 0;
+    const { busy } = detailOf(data, w, h);
+    for (let p = 0; p < n; p += 1) {
+      if (!content[p] || classes[p] < 1 || classes[p] > LAST_GARMENT_CLASS) continue;
+      garment += 1;
+      garmentDetail += busy[p];
+    }
+    // (What it calls clothing is jewellery if it's nearly all detail: it takes a necklace for a top. A whole
+    // photo, no plain background round what's in it, is a garment once it sees some clothing in it)
+    const jewellery = garmentDetail >= garment * WEARABLE_JEWEL_DETAIL;
+    const wholePhoto = total >= n * WEARABLE_WHOLE_PHOTO;
+    if (!jewellery && garment >= total * (wholePhoto ? WEARABLE_GARMENT_IN_PHOTO : WEARABLE_GARMENT)) return "garment";
   }
 
   // (Pieces a little apart, like a chain's links, are one)
@@ -1385,5 +1413,22 @@ export async function guessWearable(src: string): Promise<Wearable> {
   if (real.length >= 2 && real[1].size >= real[0].size * WEARABLE_PAIR) return "earrings";
   const main = real[0];
   if (!main) return "garment";
-  return main.maxX - main.minX + 1 >= (main.maxY - main.minY + 1) * NECKLACE_WIDE ? "necklace" : "earrings";
+  // A necklace has room for the neck at the top middle of it and its lowest point (or pendant) at the bottom
+  // middle; a pair of earrings touching has nothing below the middle, one earring its top at the top middle
+  const fillOf = (x0: number, x1: number, y0: number, y1: number) => {
+    const bw = main.maxX - main.minX + 1;
+    const bh = main.maxY - main.minY + 1;
+    let on = 0;
+    let all = 0;
+    for (let y = Math.floor(main.minY + bh * y0); y < main.minY + bh * y1; y += 1) {
+      for (let x = Math.floor(main.minX + bw * x0); x < main.minX + bw * x1; x += 1) {
+        all += 1;
+        on += content[y * w + x];
+      }
+    }
+    return on / Math.max(1, all);
+  };
+  const neckRoom = fillOf(NECKLACE_MIDDLE[0], NECKLACE_MIDDLE[1], 0, NECKLACE_TOP) < NECKLACE_ROOM;
+  const lowestPoint = fillOf(NECKLACE_MIDDLE[0], NECKLACE_MIDDLE[1], NECKLACE_BOTTOM, 1) >= NECKLACE_LOW;
+  return neckRoom && lowestPoint ? "necklace" : "earrings";
 }

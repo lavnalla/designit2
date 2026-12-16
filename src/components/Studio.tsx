@@ -38,6 +38,8 @@ const cornerDotsOf = (width: number, height: number) => [
 ];
 // A click moving less than this (workspace units) puts a dot on the picture; more is a drag of the picture
 const DOT_CLICK_SLOP = 4;
+// The clothing model's garment classes (1, shirt, to 13, cape): a Source object of one is worn as a garment
+const LAST_CLOTHING_CLASS = 13;
 
 const MOBILE_BREAKPOINT = 1024;
 
@@ -260,6 +262,8 @@ const fabricImageRect = (
 interface DistortableShape {
   id: string;
   img: string;
+  // What the Source window found it to be (for the try-on to know what it's worn as)
+  wearable?: "garment" | "jewellery";
   fabricFillSrc?: string;
   fabricFillWidth?: number;
   fabricFillHeight?: number;
@@ -325,6 +329,7 @@ type DetectedSourceArticle = {
   id: string;
   label: string;
   classId: number;
+  jewellery?: boolean;
   imageDataUrl: string;
   bounds: { x: number; y: number; width: number; height: number };
   pixelCount: number;
@@ -1627,6 +1632,11 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
         {
           id: `s-${Date.now()}`,
           img: article.imageDataUrl,
+          ...(article.jewellery
+            ? { wearable: "jewellery" as const }
+            : article.classId >= 1 && article.classId <= LAST_CLOTHING_CLASS
+              ? { wearable: "garment" as const }
+              : {}),
           dots,
           dims,
           // (Each one added a little apart from the last, not all on top of each other)
@@ -7808,7 +7818,10 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                     // (Not picked by hand: garment, necklace or earrings, from what the design is)
                     let mode = tryOnMode;
                     if (!tryOnModePickedRef.current) {
-                      mode = await guessWearable(readyAsset).catch(() => tryOnMode);
+                      // (What the Source window found the pictures on the workspace to be, if all the same)
+                      const known = new Set(workspaceShapes.map((shape) => shape.wearable));
+                      const knownAs = known.size === 1 ? [...known][0] : undefined;
+                      mode = await guessWearable(readyAsset, knownAs).catch(() => tryOnMode);
                       setTryOnMode(mode);
                     }
                     setRenderedWorkspaceImg(readyAsset);
