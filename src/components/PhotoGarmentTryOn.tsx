@@ -99,8 +99,10 @@ function FilePicker({ label, accept, loadedName, disabled, onSelect }: {
   );
 }
 
-export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null, onGarmentFile }: {
+export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null, onGarmentFile, studioGarment = false }: {
   embedded?: boolean; selectedImageSrc?: string; partMaskSrc?: string | null;
+  // The garment is the Studio's design, passed on: no garment picker
+  studioGarment?: boolean;
   // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
   // instead of straight onto the photo; the garment comes back through selectedImageSrc
   onGarmentFile?: (file: File) => void;
@@ -685,7 +687,9 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
       {landmarks && <p role="status">Body points ready. {landmarks.confidence === null ? "Confidence not supplied." : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
         {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
       {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
-      <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => (onGarmentFile ? onGarmentFile(file) : load(file, "garment"))} />
+      {studioGarment
+        ? <p role="status">Using your garment from the studio.</p>
+        : <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => (onGarmentFile ? onGarmentFile(file) : load(file, "garment"))} />}
 
       {/* OPEN GARMENT EDITOR */}
       {garment && (

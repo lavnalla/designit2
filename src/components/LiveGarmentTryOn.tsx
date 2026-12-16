@@ -23,8 +23,10 @@ function sameAspect(width: number, height: number, reference: { width: number; h
 }
 function clearCanvas(canvas: HTMLCanvasElement | null) { canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height); }
 
-export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile }: {
+export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile, studioGarment = false }: {
   selectedImageSrc?: string; inputSource?: "webcam" | "photo"; partMaskSrc?: string | null; onClose?: () => void;
+  // The garment is the Studio's design, passed on: no garment picker, and the camera starts by itself
+  studioGarment?: boolean;
   // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
   // instead of straight into the fitting; the garment comes back through selectedImageSrc
   onGarmentFile?: (file: File) => void;
@@ -290,6 +292,14 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
     if (videoRef.current) videoRef.current.srcObject = null;
     setCameraActive(false); setCameraStarting(false); rendererRef.current?.clear(); clearCanvas(foregroundRef.current);
   };
+  // From the Studio, the camera starts as soon as the try-on opens (once)
+  const autoStartedRef = useRef(false);
+  const startCameraRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    if (!studioGarment || source !== "webcam" || autoStartedRef.current) return;
+    const timer = window.setTimeout(() => { autoStartedRef.current = true; void startCameraRef.current?.(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [studioGarment, source]);
   const startCamera = async () => {
     stopCamera();
     if (!navigator.mediaDevices?.getUserMedia) { setError("Camera access requires HTTPS or localhost and a browser that supports getUserMedia."); return; }
@@ -309,6 +319,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
       if (request === cameraRequestRef.current) { stopCamera(); setError(reason instanceof Error ? `Camera: ${reason.message}` : "Camera could not start. Check browser permission."); }
     } finally { if (request === cameraRequestRef.current) setCameraStarting(false); }
   };
+  useEffect(() => { startCameraRef.current = startCamera; });
 
   const pickImage = async (file: File, target: "person" | "garment") => {
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 20 * 1024 * 1024) { setError("Choose a PNG, JPEG or WebP smaller than 20 MB."); return; }
@@ -364,9 +375,9 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
             <option value="top">Top / shirt / jacket</option><option value="dress">Dress / long coat</option><option value="skirt">Skirt</option><option value="pants">Trousers / shorts</option><option value="custom">Custom silhouette · proportional placement</option>
           </select></label>
           {kind === "custom" && <label>Attach custom photo at<select aria-label="Custom attachment" className={input} value={attachment} onChange={(e) => setAttachment(e.target.value as typeof attachment)}><option value="shoulders">Shoulders</option><option value="hips">Waist / hips</option></select></label>}
-          <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => (onGarmentFile ? onGarmentFile(file) : void pickImage(file, "garment")))} /></label>
+          {!studioGarment && <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => (onGarmentFile ? onGarmentFile(file) : void pickImage(file, "garment")))} /></label>}
         </div>
-        <p className="my-2 text-sm">{garment?.name ?? (selectedImageSrc ? "Using the selected Studio garment." : "No garment loaded.")}</p>
+        <p className="my-2 text-sm">{studioGarment ? "Using your garment from the studio." : garment?.name ?? (selectedImageSrc ? "Using the selected Studio garment." : "No garment loaded.")}</p>
         <div className="flex flex-wrap items-center gap-3">
           <button className={action} type="button" disabled={!garmentSrc || preparing} onClick={() => setCutoutEditing(true)}>Correct cutout / restore fabric</button>
           <button className={action} type="button" disabled={!garmentSrc} onClick={() => setEditing(true)}>Edit garment regions</button>

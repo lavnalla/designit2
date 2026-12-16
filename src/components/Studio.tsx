@@ -3412,7 +3412,8 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     setTutorialDisabled(false);
   }, []);
 
-  const helpVideoSources = ["/demo_video_studio.mp4", "/demo_video2.mp4"];
+  // (Played one after the other; the last shows how the free-hand dots reshape a picture)
+  const helpVideoSources = ["/demo_video_studio.mp4", "/demo_video2.mp4", "/demo_video_dots.mp4"];
 
   const playNextHelpVideo = useCallback(() => {
     setActiveHelpVideoIndex((currentIndex) => {

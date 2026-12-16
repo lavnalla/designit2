@@ -60,10 +60,16 @@ const FACE_LANDMARKS = {
 } as const;
 
 // Where an earring hangs from: this fraction of the way down from the eye's outer corner to the mouth's corner (the
-// earlobe, nearly level with the mouth)
-const EARLOBE_DOWN = 0.95;
+// earlobe, about level with the base of the nose)
+const EARLOBE_DOWN = 0.68;
 // ... and this fraction of the face's width out from its edge at the temples
-const EARLOBE_OUT = 0.02;
+const EARLOBE_OUT = 0.04;
+// A picture of a pair of earrings side by side: split where a run of empty columns at least this fraction of its
+// width parts them, in its middle EARRING_PAIR_MIDDLE of it, each side at least EARRING_PAIR_SHARE of what's
+// in it
+const EARRING_PAIR_GAP = 0.02;
+const EARRING_PAIR_MIDDLE = 0.5;
+const EARRING_PAIR_SHARE = 0.25;
 
 // Where a necklace sits: its sides this fraction of the shoulder span apart (a neck's width, the chain resting
 // just out on the shoulders' slope), this fraction of the way up from the shoulder joints' line to the chin
@@ -498,6 +504,53 @@ function getNecklaceFallbackAnchors(bounds: OverlayBounds) {
 }
 
 // The canvas cropped to what's drawn on it (its visible pixels, with a pixel's margin); as it is if it's empty
+// The two earrings of a picture of a pair side by side (left one first), each trimmed to itself; null if it's
+// one earring
+function splitEarringPair(canvas: HTMLCanvasElement): [HTMLCanvasElement, HTMLCanvasElement] | null {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx || canvas.width < 4) return null;
+  const { width: w, height: h } = canvas;
+  const { data } = ctx.getImageData(0, 0, w, h);
+  // How much is in each column
+  const column = new Int32Array(w);
+  let total = 0;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (data[(y * w + x) * 4 + 3] >= 16) column[x] += 1;
+    }
+  }
+  for (let x = 0; x < w; x += 1) total += column[x];
+  if (!total) return null;
+  // The longest run of empty columns in the middle
+  const from = Math.floor((w * (1 - EARRING_PAIR_MIDDLE)) / 2);
+  const to = Math.ceil((w * (1 + EARRING_PAIR_MIDDLE)) / 2);
+  let bestStart = -1;
+  let bestLength = 0;
+  for (let x = from; x < to; x += 1) {
+    if (column[x]) continue;
+    let end = x;
+    while (end < w && !column[end]) end += 1;
+    if (end - x > bestLength) {
+      bestLength = end - x;
+      bestStart = x;
+    }
+    x = end;
+  }
+  if (bestStart < 0 || bestLength < w * EARRING_PAIR_GAP) return null;
+  const cut = bestStart + Math.floor(bestLength / 2);
+  let leftShare = 0;
+  for (let x = 0; x < cut; x += 1) leftShare += column[x];
+  if (leftShare < total * EARRING_PAIR_SHARE || total - leftShare < total * EARRING_PAIR_SHARE) return null;
+  const piece = (x0: number, x1: number) => {
+    const part = document.createElement("canvas");
+    part.width = x1 - x0;
+    part.height = h;
+    part.getContext("2d")?.drawImage(canvas, x0, 0, part.width, h, 0, 0, part.width, h);
+    return trimToContent(part);
+  };
+  return [piece(0, cut), piece(cut, w)];
+}
+
 function trimToContent(canvas: HTMLCanvasElement): HTMLCanvasElement {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx || !canvas.width || !canvas.height) return canvas;
@@ -2090,13 +2143,19 @@ export default function NecklaceTryOn({ selectedImageSrc, mode = "garment", inpu
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      // The earring as given, whole: worn as it is on one ear and mirrored on the other (trimmed to itself, so
-      // the empty space round it in the image isn't sized as part of it)
+      // A pair side by side: one on each ear, as they are. Else the earring as given, whole: worn as it is on
+      // one ear and mirrored on the other (trimmed to itself, so the empty space round it in the image isn't
+      // sized as part of it)
       const whole = document.createElement("canvas");
       whole.width = img.width;
       whole.height = img.height;
       whole.getContext("2d")?.drawImage(img, 0, 0);
       const earring = trimToContent(whole);
+      const pair = splitEarringPair(earring);
+      if (pair) {
+        earringAssetsRef.current = { left: pair[0], right: pair[1] };
+        return;
+      }
       const mirrored = document.createElement("canvas");
       mirrored.width = earring.width;
       mirrored.height = earring.height;
