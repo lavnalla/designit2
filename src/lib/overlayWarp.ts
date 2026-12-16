@@ -27,6 +27,8 @@ type GarmentRow = { y: number; leftX: number; rightX: number; width: number };
 export type PersonLandmarks = ShoulderImage & {
   chestCenter: Point | null;
   shoulderEdges: OptionalPointPair;
+  // Tops of the shoulders (where a shirt's shoulder seam sits); absent from older landmark JSON
+  shoulderTops?: OptionalPointPair;
   hips: OptionalPointPair;
   hipCenter: Point | null;
   waist: OptionalPointPair;
@@ -105,6 +107,10 @@ export function parsePersonLandmarkJson(value: unknown): PersonLandmarks {
     shoulders,
     chestCenter: readNormalizedPoint(anchors.chestCenter),
     shoulderEdges: shoulderSidedPair(anchors.shoulderEdgeLeft, anchors.shoulderEdgeRight),
+    // (Only when the JSON has them, so older landmark JSON reads exactly as before)
+    ...(anchors.shoulderTopLeft || anchors.shoulderTopRight
+      ? { shoulderTops: shoulderSidedPair(anchors.shoulderTopLeft, anchors.shoulderTopRight) }
+      : {}),
     hips: shoulderSidedPair(anchors.hipLeft, anchors.hipRight),
     hipCenter: readNormalizedPoint(anchors.hipCenter),
     // Waist edges are measured independently by image side.

@@ -791,12 +791,17 @@ async function hasPerson(canvas: HTMLCanvasElement): Promise<boolean> {
   return face >= PERSON_FACE || skin >= PERSON_SKIN;
 }
 
+// Lets the browser paint and handle input between the heavy steps, so the page doesn't freeze for their sum
+const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 /** The separate objects in a picture, largest first, each cut out on its own. A photo's quick first answer
  * (by texture) is passed to onEarly while the slower checks (is there a person? what are they wearing?) run;
- * the answer returned is the final one. */
+ * the answer returned is the final one. With garmentsOnly (the try-on's garment extraction), a photo goes
+ * straight to the clothing model: no texture search (that's for jewelry on a display) and no person check. */
 export async function findSourceObjects(
   src: string,
   onEarly?: (objects: SourceObject[]) => void,
+  { garmentsOnly = false }: { garmentsOnly?: boolean } = {},
 ): Promise<SourceObject[]> {
   const img = await loadImage(src);
   const fit = Math.min(1, WORK_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
@@ -834,6 +839,16 @@ export async function findSourceObjects(
     const found = objectsOnPlainBackground(background, w, h).map((mask) => ({ mask, classId: 0 }));
     report("plain background", found);
     return toObjects(img, found, w, h);
+  }
+
+  if (garmentsOnly) {
+    await breathe();
+    const classes = await parseFashionClasses(parseCanvas);
+    await breathe();
+    const byClothing = objectsFromClothing(classes, w, h);
+    report("clothing (garments only)", byClothing);
+    await breathe();
+    return toObjects(img, byClothing, w, h);
   }
 
   // A photo. What stands out from the surface it's on, by its texture, is the quick answer (jewelry on a

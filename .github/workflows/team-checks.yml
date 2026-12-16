@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   overlay-checks:
-    name: Overlay checks
+    name: Try-on checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -22,7 +22,7 @@ jobs:
           cache: npm
       # These tests only use frontend code; downloading FFmpeg is unnecessary.
       - run: npm ci --ignore-scripts
-      - run: npm run check:overlay
+      - run: npm run check:tryon
   build:
     name: Next.js build
     runs-on: ubuntu-latest

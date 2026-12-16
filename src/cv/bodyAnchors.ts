@@ -44,6 +44,14 @@ export interface BodyAnchors {
   shoulderEdgeRight: Point | null;
   /** Distance between the two shoulder edges, as a fraction of the image WIDTH; null unless both are found */
   outerShoulderWidth: number | null;
+  /**
+   * Tops of the shoulders, from the person mask: straight up from between each joint and its outside edge to
+   * where the body ends (hair and face don't count). A garment's shoulder seam sits here, on top of the
+   * shoulder, rather than at the joint inside it. Null without a mask, or when the top is implausibly far up
+   * (a raised arm, the neck): fall back to the joints then.
+   */
+  shoulderTopLeft?: Point | null;
+  shoulderTopRight?: Point | null;
 
   // The points below are null when that joint is hidden, low-confidence, or outside the image (cropped out
   // of the photo), so check each one before using it.
@@ -83,6 +91,17 @@ export const MIN_SHOULDER_VISIBILITY = 0.3;
 
 /** HUMAN_BACKGROUND in photoTryOn.ts: the person mask's value for "not the person" */
 const MASK_BACKGROUND = 0;
+/** HUMAN_HAIR and HUMAN_FACE_SKIN in photoTryOn.ts: not shoulder, for the shoulder-top scan */
+const MASK_HAIR = 1;
+const MASK_FACE = 3;
+
+/**
+ * Furthest a shoulder's top may sit above its joint, as a fraction of the joint-to-joint width (a typical top
+ * is about 0.1 up); further means the scan ran up a raised arm or the neck.
+ */
+const MAX_SHOULDER_TOP_REACH = 0.3;
+/** The top is measured this far from the joint toward the shoulder's outside edge (0 = at the joint) */
+const SHOULDER_TOP_OUTWARD = 0.6;
 
 /** The natural waist sits this far from the hips toward the shoulders (same as waistLine in photoTryOn.ts) */
 const WAIST_ABOVE_HIPS = 0.15;
@@ -180,6 +199,19 @@ export function detectBodyAnchors(
   const normalize = (p: Point | null | undefined) => (p ? { x: p.x / imageWidth, y: p.y / imageHeight } : null);
   const shoulderEdgeLeft = normalize(edgesPx?.left);
   const shoulderEdgeRight = normalize(edgesPx?.right);
+  const topsPx =
+    mask && !clamped
+      ? measureShoulderTops(
+          mask,
+          imageWidth,
+          imageHeight,
+          toPixels(left, imageWidth, imageHeight),
+          toPixels(right, imageWidth, imageHeight),
+          edgesPx ?? null,
+        )
+      : null;
+  const shoulderTopLeft = normalize(topsPx?.left);
+  const shoulderTopRight = normalize(topsPx?.right);
   const outerShoulderWidth =
     shoulderEdgeLeft && shoulderEdgeRight
       ? Math.hypot(
@@ -199,6 +231,8 @@ export function detectBodyAnchors(
     shoulderEdgeLeft,
     shoulderEdgeRight,
     outerShoulderWidth,
+    shoulderTopLeft,
+    shoulderTopRight,
     hipLeft: hips.left,
     hipRight: hips.right,
     hipCenter,
@@ -266,9 +300,38 @@ export function measureShoulderEdges(
 }
 
 /**
+ * The tops of the shoulders, in pixels: from a point between each shoulder joint and its outside edge (or the
+ * joint itself without an edge), straight up the image until the body ends; hair and face end it too, so long
+ * hair over a shoulder isn't taken for it. A side is null when the scan runs off the image or goes further up
+ * than MAX_SHOULDER_TOP_REACH of the joint width.
+ */
+export function measureShoulderTops(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  jointLeft: Point,
+  jointRight: Point,
+  edges: { left: Point | null; right: Point | null } | null,
+): { left: Point | null; right: Point | null } | null {
+  if (mask.length !== w * h) return null;
+  const joints = Math.hypot(jointRight.x - jointLeft.x, jointRight.y - jointLeft.y);
+  if (joints < 1) return null;
+  const reach = joints * MAX_SHOULDER_TOP_REACH;
+  const isShoulder = (value: number) => value !== MASK_BACKGROUND && value !== MASK_HAIR && value !== MASK_FACE;
+  const top = (joint: Point, edge: Point | null) => {
+    const start = edge
+      ? { x: joint.x + (edge.x - joint.x) * SHOULDER_TOP_OUTWARD, y: joint.y + (edge.y - joint.y) * SHOULDER_TOP_OUTWARD }
+      : joint;
+    return scanToEdge(mask, w, h, start, { x: 0, y: -1 }, reach, isShoulder);
+  };
+  return { left: top(jointLeft, edges?.left ?? null), right: top(jointRight, edges?.right ?? null) };
+}
+
+/**
  * From `start` (pixels, on the person), steps along the unit vector `dir` until the person mask ends, and
  * returns the last pixel on the person. Null when start isn't on the person, the scan runs off the image
- * while still on the body (the edge isn't in shot), or no edge comes within `maxReach` pixels.
+ * while still on the body (the edge isn't in shot), or no edge comes within `maxReach` pixels. `onBody` says
+ * which mask values count as the person (all but the background unless given).
  */
 function scanToEdge(
   mask: Uint8Array,
@@ -277,12 +340,13 @@ function scanToEdge(
   start: Point,
   dir: Point,
   maxReach: number,
+  onBody: (value: number) => boolean = (value) => value !== MASK_BACKGROUND,
 ): Point | null {
   const isPerson = (x: number, y: number) => {
     const px = Math.round(x);
     const py = Math.round(y);
     if (px < 0 || px >= w || py < 0 || py >= h) return null; // off the image
-    return mask[py * w + px] !== MASK_BACKGROUND;
+    return onBody(mask[py * w + px]);
   };
   if (!isPerson(start.x, start.y)) return null;
 
@@ -322,6 +386,8 @@ export interface AnchorsJson {
     shoulderEdgeLeft: Point | null;
     shoulderEdgeRight: Point | null;
     outerShoulderWidth: number | null;
+    shoulderTopLeft: Point | null;
+    shoulderTopRight: Point | null;
     hipLeft: Point | null;
     hipRight: Point | null;
     hipCenter: Point | null;
@@ -369,6 +435,8 @@ export function buildAnchorsJson(anchors: BodyAnchors | null, imageWidth: number
     shoulderEdgeLeft: pxOrNull(anchors.shoulderEdgeLeft),
     shoulderEdgeRight: pxOrNull(anchors.shoulderEdgeRight),
     outerShoulderWidth: anchors.outerShoulderWidth === null ? null : anchors.outerShoulderWidth * imageWidth,
+    shoulderTopLeft: pxOrNull(anchors.shoulderTopLeft ?? null),
+    shoulderTopRight: pxOrNull(anchors.shoulderTopRight ?? null),
     hipLeft: pxOrNull(anchors.hipLeft),
     hipRight: pxOrNull(anchors.hipRight),
     hipCenter: pxOrNull(anchors.hipCenter),

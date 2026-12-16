@@ -1,5 +1,11 @@
 # DesignIt team development baseline
 
+Latest live fitting correction: [GREEN_SHIRT_FIX.md](docs/GREEN_SHIRT_FIX.md) documents product-edge cleanup, front collar detection, source seam calibration and cropped-camera behaviour.
+
+Open **http://localhost:3000/** and choose **Live Try-On** or **Photo Try-On**. Both open the shared fitting room with their respective tab selected; the photo tab retains the original combined still-photo workflow. The live renderer now uses one continuous garment surface, conservative body layering and source-detail buffers up to 4K. See [TRYON_TABS_UPDATE.md](docs/TRYON_TABS_UPDATE.md) for the current update package, installation and validation limits.
+
+Live garment fitting now uses OpenCV garment preparation, a versioned body/garment JSON contract and a persistent Three.js mesh. Open **http://localhost:3000/tryon** or Studio's garment camera/photo try-on. See [LIVE_TRYON.md](docs/LIVE_TRYON.md) for installation, supported garment families, calibration, video input, JSON exchange and accuracy limits. Run `npm run check:tryon` before sharing changes.
+
 The combined CV and Three.js photo try-on demo is at **http://localhost:3000/overlay-warp**.
 See [TRYON_DEMO.md](docs/TRYON_DEMO.md) for setup, the demo workflow, validation, and limitations.
 
@@ -48,3 +54,7 @@ In PowerShell, use `npm.cmd run check:overlay` and `npm.cmd run build`.
 ## Optional services
 
 No account credentials or Python process are needed for the warp lab. `.env.example` lists optional development-only configuration for other routes. `.env.local`, `node_modules`, and `.next` stay on each developer's machine.
+
+Photo-only cutout correction and custom placement: [workflow and same-branch update guide](docs/PHOTO_WORKFLOW.md).
+
+Home-page and header buttons now open the new try-on workspace directly. The original canvas remains under Design Editor. See [home entry-point fix and deployment steps](docs/HOME_TRYON_ENTRY.md).

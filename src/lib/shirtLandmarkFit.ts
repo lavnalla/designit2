@@ -156,18 +156,14 @@ export function getSleeveSpreadX(x: number, shoulderX: number, side: "left" | "r
 }
 
 /** Reduce a warp if the proposed mesh folds a triangle or crushes it almost flat. */
-export function keepWarpTrianglesOpen(
-  base: Float32Array,
-  proposed: Float32Array,
-  triangles: ArrayLike<number>,
-) {
+export function keepWarpTrianglesOpen(base: Float32Array, proposed: Float32Array, triangles: ArrayLike<number>, areaReference = base) {
   const lerp = (index: number, strength: number) => base[index] + (proposed[index] - base[index]) * strength;
   const isOpen = (index: number, strength: number) => {
     const a = 3 * triangles[index];
     const b = 3 * triangles[index + 1];
     const c = 3 * triangles[index + 2];
-    const originalArea = (base[b] - base[a]) * (base[c + 1] - base[a + 1]) -
-      (base[b + 1] - base[a + 1]) * (base[c] - base[a]);
+    const originalArea = (areaReference[b] - areaReference[a]) * (areaReference[c + 1] - areaReference[a + 1]) -
+      (areaReference[b + 1] - areaReference[a + 1]) * (areaReference[c] - areaReference[a]);
     const ax = lerp(a, strength);
     const ay = lerp(a + 1, strength);
     const newArea = (lerp(b, strength) - ax) * (lerp(c + 1, strength) - ay) -

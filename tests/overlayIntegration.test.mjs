@@ -18,7 +18,7 @@ function harness(measurements){
     useEffect(){cursor++;},useId(){return 'id-'+cursor++;},
   };
   const module={exports:{}};
-  const code=ts.transpileModule(readFileSync(new URL('../app/overlay-warp/page.tsx',import.meta.url),'utf8'),{
+  const code=ts.transpileModule(readFileSync(new URL('../src/components/PhotoGarmentTryOn.tsx',import.meta.url),'utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true},
   }).outputText;
   vm.runInNewContext(code,{

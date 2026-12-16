@@ -177,3 +177,15 @@ test("missing garment regions and partial or clamped points fall back to the sho
   assert.equal(partial.waistNarrowing, 0);
   assert.deepEqual(partial.placement, getShoulderAlignment(600, 800, 400, 400, liftShirtShoulders(landmarks.shoulders, preview), garment.shoulders));
 });
+
+test("a halter's bust line goes on the wearer's chest, sized to the chest, and keeps its own length", () => {
+  const halter = { ...garment, height: 900, bust: { left: { x: 150, y: 120 }, right: { x: 250, y: 120 } } };
+  const fit = getLandmarkTorsoFit(landmarks, preview, halter);
+  // Chest: a quarter of the way from the shoulder line (y 0.25) to the hips (y 0.68), 0.8 of the joints' width
+  const chest = { left: { x: 0.5 - 0.32 * 0.8 / 2, y: 0.25 + 0.43 * 0.25 }, right: { x: 0.5 + 0.32 * 0.8 / 2, y: 0.25 + 0.43 * 0.25 } };
+  assert.deepEqual(fit.placement, getShoulderAlignment(600, 800, 400, 900, chest, halter.bust));
+  assert.deepEqual(fit.lengthWarp, { scale: 1 });
+  assert.equal(fit.usesShoulderEdges, false);
+  // Without a bust line it's fitted by its shoulders as before
+  assert.notDeepEqual(getLandmarkTorsoFit(landmarks, preview, { ...halter, bust: null }).placement, fit.placement);
+});

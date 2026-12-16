@@ -5,6 +5,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import NecklaceTryOn from "./NecklaceTryOn";
+import TryOnWorkspace from "./TryOnWorkspace";
 import GarmentPartPainter from "./GarmentPartPainter";
 import ProcessingHourglass, { waitForPaint } from "./ProcessingHourglass";
 import AdSlot from "./AdSlot";
@@ -20,14 +21,23 @@ import { adminHeaders } from "../lib/adminAuth";
 import { parseFashionClasses } from "../lib/garmentSegmenter";
 import { findSourceObjects, preloadSourceObjectModels } from "../lib/sourceObjects";
 import { toParseCanvas } from "../lib/photoTryOnParsing";
-import { outlineDotsOf } from "../lib/outlineDots";
+import { warpImage, type WarpDot } from "../lib/freeformWarp";
 import { fabricRegionAt } from "../lib/fabricRegion";
 import { isGarmentClass } from "../lib/photoTryOn";
 import BodySilhouetteView from "./BodySilhouetteView";
 import MobileScrollbars, { SCROLLBAR_SCREENS } from "./MobileScrollbars";
 
 // How far apart (in workspace pixels) the dots around an object added to the workspace are
-const OUTLINE_DOT_SPACING = 30;
+// The four corners of a picture: its outline (clip) dots, which aren't shown; the dots shown are the ones the user
+// puts on it with a click, to reshape it by dragging (warpDots)
+const cornerDotsOf = (width: number, height: number) => [
+  { id: "tl", x: 0, y: 0 },
+  { id: "tr", x: width, y: 0 },
+  { id: "br", x: width, y: height },
+  { id: "bl", x: 0, y: height },
+];
+// A click moving less than this (workspace units) puts a dot on the picture; more is a drag of the picture
+const DOT_CLICK_SLOP = 4;
 
 const MOBILE_BREAKPOINT = 1024;
 
@@ -257,6 +267,10 @@ interface DistortableShape {
   fabricPasteAreas?: { x: number; y: number; width: number; height: number }[];
   fabricLayers?: FabricLayer[];
   dots: Dot[];
+  // Dots the user put on the picture (a click) to reshape it free-hand by dragging them, and the picture as it
+  // was before any of that (img is the reshaped one)
+  warpDots?: WarpDot[];
+  warpBaseImg?: string;
   dims: { width: number; height: number };
   position: { x: number; y: number };
   scale: number;
@@ -1319,6 +1333,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     shapeId: string;
     dotId: string;
   } | null>(null);
+  // A reshaping dot being dragged, and a press on a picture that becomes a new dot if it isn't dragged
+  const [draggingWarpDot, setDraggingWarpDot] = useState<{ shapeId: string; dotId: string } | null>(null);
+  const pressOnShapeRef = useRef<{ shapeId: string; x: number; y: number } | null>(null);
+  // The latest reshape asked for, per picture, done one frame at a time (the newest wins)
+  const warpQueueRef = useRef(new Map<string, { base: string; dots: WarpDot[]; dims: { width: number; height: number } }>());
+  const warpFrameRef = useRef<number | null>(null);
   const [draggingStrokeDot, setDraggingStrokeDot] = useState<{
     strokeId: string;
     dotId: string;
@@ -1453,6 +1473,127 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     }
   };
 
+  // A workspace point in a shape's own units (its dims), undoing its position, scale and rotation
+  const toShapeLocal = (shape: DistortableShape, point: { x: number; y: number }) => {
+    const sx = (point.x - shape.position.x) / shape.scale;
+    const sy = (point.y - shape.position.y) / shape.scale;
+    const cx = shape.dims.width / 2;
+    const cy = shape.dims.height / 2;
+    const rad = -(shape.rotation || 0) * (Math.PI / 180);
+    return {
+      x: (sx - cx) * Math.cos(rad) - (sy - cy) * Math.sin(rad) + cx,
+      y: (sx - cx) * Math.sin(rad) + (sy - cy) * Math.cos(rad) + cy,
+    };
+  };
+
+  // Reshape a picture by its dots: the newest request per picture, one frame at a time
+  const scheduleWarp = (shapeId: string, base: string, dots: WarpDot[], dims: { width: number; height: number }) => {
+    warpQueueRef.current.set(shapeId, { base, dots, dims });
+    if (warpFrameRef.current !== null) return;
+    warpFrameRef.current = requestAnimationFrame(() => {
+      warpFrameRef.current = null;
+      const jobs = [...warpQueueRef.current.entries()];
+      warpQueueRef.current.clear();
+      for (const [id, job] of jobs) {
+        void warpImage(job.base, job.dots, job.dims)
+          .then((img) => {
+            setWorkspaceShapes((prev) =>
+              prev.map((shape) =>
+                // (Only if the picture is still the one reshaped, and nothing newer is waiting)
+                shape.id === id && shape.warpBaseImg === job.base && !warpQueueRef.current.has(id)
+                  ? { ...shape, img }
+                  : shape,
+              ),
+            );
+          })
+          .catch((error) => console.warn("Reshaping the picture failed", error));
+      }
+    });
+  };
+
+  // Room round a picture for reshaping to stretch it outward: a see-through margin on every side (the same each
+  // side, so its middle, and with it its rotation, stays where it was). Not for a picture with erased parts or
+  // pasted fabric, whose places on it would shift.
+  const WARP_ROOM = 0.25;
+  const isCornerOutline = (shape: DistortableShape) =>
+    shape.dots.length === 4 &&
+    cornerDotsOf(shape.dims.width, shape.dims.height).every((c, i) =>
+      Math.abs(shape.dots[i].x - c.x) < 0.5 && Math.abs(shape.dots[i].y - c.y) < 0.5);
+  const withWarpRoom = async (shape: DistortableShape) => {
+    if (shape.erasedPaths?.length || shape.fabricPasteArea || shape.fabricPasteAreas?.length || shape.fabricLayers?.length) {
+      return null;
+    }
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not read the picture"));
+      el.src = shape.img;
+    });
+    const padX = Math.round(shape.dims.width * WARP_ROOM);
+    const padY = Math.round(shape.dims.height * WARP_ROOM);
+    const units = img.naturalWidth / Math.max(1, shape.dims.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.naturalWidth + padX * 2 * units);
+    canvas.height = Math.round(img.naturalHeight + padY * 2 * units);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, padX * units, padY * units);
+    return {
+      img: canvas.toDataURL("image/png"),
+      dims: { width: shape.dims.width + padX * 2, height: shape.dims.height + padY * 2 },
+      position: { x: shape.position.x - padX * shape.scale, y: shape.position.y - padY * shape.scale },
+      // (A picture outlined by just its corners gets the new corners, so the room isn't cut off; a cut-out
+      // outline stays round the same part of the picture)
+      dots: isCornerOutline(shape)
+        ? cornerDotsOf(shape.dims.width + padX * 2, shape.dims.height + padY * 2)
+        : shape.dots.map((d) => ({ ...d, x: d.x + padX, y: d.y + padY })),
+      offset: { x: padX, y: padY },
+    };
+  };
+
+  // A click on a picture: a dot there, to drag it by (the first one keeps the picture as it is now as the original,
+  // with room round it to stretch into)
+  const addWarpDot = async (shapeId: string, point: { x: number; y: number }) => {
+    const shape = workspaceShapes.find((s) => s.id === shapeId);
+    if (!shape || shape.isMannequin) return;
+    const local = toShapeLocal(shape, point);
+    if (local.x < 0 || local.y < 0 || local.x > shape.dims.width || local.y > shape.dims.height) return;
+    saveForUndo();
+    const room = shape.warpBaseImg ? null : await withWarpRoom(shape).catch(() => null);
+    const at = room ? { x: local.x + room.offset.x, y: local.y + room.offset.y } : local;
+    const dot: WarpDot = { id: `wd-${Date.now()}`, ox: at.x, oy: at.y, x: at.x, y: at.y };
+    setWorkspaceShapes((prev) =>
+      prev.map((s) => {
+        if (s.id !== shapeId) return s;
+        if (room) {
+          const { offset, ...grown } = room;
+          void offset;
+          return { ...s, ...grown, warpBaseImg: grown.img, warpDots: [dot], clipUpdate: Date.now() };
+        }
+        return { ...s, warpBaseImg: s.warpBaseImg ?? s.img, warpDots: [...(s.warpDots ?? []), dot] };
+      }),
+    );
+  };
+
+  // A dot taken off (right-click or double-click): the picture stays as it is now. It's kept as the new original,
+  // and the other dots, where they are, start again from there (so they hold it, and reshape it from there).
+  const removeWarpDot = async (shapeId: string, dotId: string) => {
+    const shape = workspaceShapes.find((s) => s.id === shapeId);
+    if (!shape?.warpBaseImg) return;
+    saveForUndo();
+    const dots = shape.warpDots ?? [];
+    const rest = dots.filter((d) => d.id !== dotId).map((d) => ({ ...d, ox: d.x, oy: d.y }));
+    // (Taken off at once; the picture as all the dots make it, which it may still be catching up to, comes after)
+    setWorkspaceShapes((prev) => prev.map((s) => (s.id === shapeId ? { ...s, warpDots: rest } : s)));
+    const base = shape.warpBaseImg;
+    const img = await warpImage(base, dots, shape.dims).catch(() => shape.img);
+    setWorkspaceShapes((prev) =>
+      prev.map((s) =>
+        s.id === shapeId && s.warpBaseImg === base ? { ...s, img, warpBaseImg: img, warpDots: rest } : s,
+      ),
+    );
+  };
+
   // A found object on the workspace, as an image of its own: about as big as it is in the picture (shown 300 px
   // wide), but never smaller than half that, so a small one (an earring) can still be worked on
   const addSourceObjectToWorkspace = (article: DetectedSourceArticle) => {
@@ -1467,9 +1608,8 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
         ),
       );
       const scale = dims.width ? shownWidth / dims.width : 1;
-      // (All around the object's own outline, OUTLINE_DOT_SPACING apart on the workspace, not the corners of
-      // its picture)
-      const dots = outlineDotsOf(img, dims.width, dims.height, OUTLINE_DOT_SPACING / scale);
+      // (No dots shown on it: the user puts them where they want with a click)
+      const dots = cornerDotsOf(dims.width, dims.height);
       saveForUndo();
       setWorkspaceShapes((prev) => [
         ...prev,
@@ -1548,7 +1688,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
           const opened: DistortableShape = {
             id: `opened-design-${design.id}-${Date.now()}`,
             img: design.imageData,
-            dots: outlineDotsOf(img, width, height, OUTLINE_DOT_SPACING),
+            dots: cornerDotsOf(width, height),
             dims: { width, height },
             position: { x: 40, y: 40 },
             scale: 1,
@@ -3096,7 +3236,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     },
     { text: "Add to Canvas!", target: "add-btn" },
     {
-      text: "Drag a dot to reshape!",
+      text: "Click the picture to put a dot, then drag it to reshape!",
       target: "workspace-dot-0",
       action: "drag_dot",
     },
@@ -9185,9 +9325,15 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
           )}
 
           <MobileScrollbars target={canvasRef} />
+          {/* A closed hand while a dot is dragged, over everything the pointer passes */}
+          {(draggingWarpDot || draggingDot) && (
+            <style>{"[data-dragging-dot], [data-dragging-dot] * { cursor: grabbing !important; }"}</style>
+          )}
           <div
             ref={canvasRef}
             className="w-full h-[calc(100vh)] pb md:pb p-2 lg:p-8 overflow-auto touch-none"
+            // (A closed hand while a dot is dragged, over whatever the pointer passes)
+            data-dragging-dot={draggingWarpDot || draggingDot ? "" : undefined}
             onPointerDown={(e) => {
               isPointerDownRef.current = true;
               const c = getCoords(e);
@@ -9574,6 +9720,18 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                       : s,
                   ),
                 );
+              } else if (draggingWarpDot) {
+                const shape = workspaceShapes.find((s) => s.id === draggingWarpDot.shapeId);
+                if (shape?.warpBaseImg) {
+                  const local = toShapeLocal(shape, c);
+                  const dots = (shape.warpDots ?? []).map((d) =>
+                    d.id === draggingWarpDot.dotId ? { ...d, x: local.x, y: local.y } : d,
+                  );
+                  setWorkspaceShapes((prev) =>
+                    prev.map((s) => (s.id === shape.id ? { ...s, warpDots: dots } : s)),
+                  );
+                  scheduleWarp(shape.id, shape.warpBaseImg, dots, shape.dims);
+                }
               } else if (draggingDot) {
                 setWorkspaceShapes((prev) =>
                   prev.map((s) =>
@@ -9915,6 +10073,14 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
               }
             }}
             onPointerUp={(e) => {
+              // A press on a picture that wasn't dragged: a dot there. A dragged dot let go.
+              const press = pressOnShapeRef.current;
+              pressOnShapeRef.current = null;
+              if (press) {
+                const c = getCoords(e);
+                if (Math.hypot(c.x - press.x, c.y - press.y) < DOT_CLICK_SLOP) void addWarpDot(press.shapeId, c);
+              }
+              setDraggingWarpDot(null);
               // Place this inside your existing mouse/pointer release handler:
               // Inside your mouseUp / pointerUp handler:
               // Prevent duplicate execution if already processing
@@ -10869,6 +11035,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                                       timestamp,
                                     };
                                   }
+                                  pressOnShapeRef.current = { shapeId: shape.id, x: c.x, y: c.y };
                                   setDraggingShapeId(shape.id);
                                   setDragOffset({
                                     x: c.x - shape.position.x,
@@ -11115,8 +11282,10 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                                 />
                               )
                             )}
+                            {/* The dots the user put on the picture: drag one to reshape the picture round it,
+                                right-click or double-click to take it off */}
                             {globalShowDots &&
-                              shape.dots.map((dot, dotIdx) => (
+                              (shape.warpDots ?? []).map((dot, dotIdx) => (
                                 <circle
                                   key={dot.id}
                                   id={
@@ -11126,46 +11295,26 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                                   }
                                   cx={dot.x}
                                   cy={dot.y}
-                                  r={14 / shape.scale}
+                                  r={10 / shape.scale}
                                   fill="#3b82f6"
+                                  stroke="#ffffff"
+                                  strokeWidth={2 / shape.scale}
+                                  style={{ cursor: "grab" }}
                                   onPointerDown={(e) => {
                                     e.stopPropagation();
-                                    if (tutorialRecording) {
-                                      const c = getCoords(e);
-                                      const timestamp = recordTutorialStep({
-                                        type: "drag_dot",
-                                        targetId: shape.id,
-                                        targetDotId: dot.id,
-                                        targetDotIndex: dotIdx,
-                                        targetShapePositionX: shape.position.x,
-                                        targetShapePositionY: shape.position.y,
-                                        targetShapeScale: shape.scale,
-                                        targetShapeDots: shape.dots.map(
-                                          (shapeDot) => ({ ...shapeDot }),
-                                        ),
-                                        targetShapeImg: shape.img,
-                                        targetShapeDims: { ...shape.dims },
-                                        targetShapeRotation: shape.rotation,
-                                        targetShapeIsMannequin:
-                                          shape.isMannequin,
-                                        label: "Drag shape dot",
-                                        clientX: c.rx,
-                                        clientY: c.ry,
-                                        canvasX: c.x,
-                                        canvasY: c.y,
-                                        startDotX: dot.x,
-                                        startDotY: dot.y,
-                                      });
-                                      pendingDotDragRecordingRef.current = {
-                                        targetId: shape.id,
-                                        targetDotId: dot.id,
-                                        timestamp,
-                                      };
-                                    }
-                                    setDraggingDot({
-                                      shapeId: shape.id,
-                                      dotId: dot.id,
-                                    });
+                                    // (A right click takes it off instead: onContextMenu)
+                                    if (isLocked || e.button === 2) return;
+                                    saveForUndo();
+                                    setDraggingWarpDot({ shapeId: shape.id, dotId: dot.id });
+                                  }}
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    void removeWarpDot(shape.id, dot.id);
+                                  }}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    if (!isLocked) void removeWarpDot(shape.id, dot.id);
                                   }}
                                 />
                               ))}
@@ -12674,6 +12823,9 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
       {showPartPainter && renderedWorkspaceImg && (
         <GarmentPartPainter
           imageSrc={renderedWorkspaceImg}
+          // Garments only (jewellery goes straight to its try-on): extract the garment, find and hide its back
+          extractAndBack
+          onImageChange={(src) => setRenderedWorkspaceImg(src)}
           onSave={(maskDataUrl) => {
             setGarmentPartMask(maskDataUrl);
           }}
@@ -12707,12 +12859,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-3 sm:px-5 py-3 border-b border-slate-200 bg-white/95 backdrop-blur rounded-t-2xl">
                   <div>
                     <h3 className="text-xs sm:text-sm font-black uppercase tracking-wide text-slate-800">
-                      {tryOnSource === "webcam"
+                      {tryOnMode === "garment" ? "Garment Try-On" : tryOnSource === "webcam"
                         ? "Live Device Try-On"
                         : "Photo Try-On"}
                     </h3>
                     <p className="text-[10px] sm:text-xs text-slate-500">
-                      {tryOnSource === "webcam"
+                      {tryOnMode === "garment" ? "Live and photo fitting with your Studio design" : tryOnSource === "webcam"
                         ? "Full-screen webcam preview with mobile scrolling support"
                         : "Upload a photo of yourself to preview the design"}
                     </p>
@@ -12737,7 +12889,13 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 >
                   {renderedWorkspaceImg ? (
                     <div className="w-full max-w-5xl mx-auto">
-                      <NecklaceTryOn
+                      {tryOnMode === "garment" ? <TryOnWorkspace
+                        key={`mesh-${renderedWorkspaceImg.length}-${renderedWorkspaceImg.slice(-64)}`}
+                        embedded
+                        selectedImageSrc={renderedWorkspaceImg}
+                        initialMode={tryOnSource === "photo" ? "photo" : "live"}
+                        partMaskSrc={garmentPartMask}
+                      /> : <NecklaceTryOn
                         key={`${renderedWorkspaceImg.length}-${renderedWorkspaceImg.slice(-64)}`}
                         selectedImageSrc={renderedWorkspaceImg}
                         mode={tryOnMode}
@@ -12747,7 +12905,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                           setShowTryOn(false);
                           setRenderedWorkspaceImg(null);
                         }}
-                      />
+                      />}
                     </div>
                   ) : (
                     <div className="text-xs text-slate-500 py-8 text-center">

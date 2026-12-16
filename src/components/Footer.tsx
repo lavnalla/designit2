@@ -39,7 +39,8 @@ export default function Footer() {
           <ul className={`${whisperingSignature.className} space-y-2 text-xl text-slate-700`}>
             <li><Link href="/" className="transition-colors hover:text-[#8f6a88]">Home</Link></li>
             <li><Link href="/blog" className="transition-colors hover:text-[#8f6a88]">Blog</Link></li>
-            <li><Link href="/studio" className="transition-colors hover:text-[#8f6a88]">Design Studio</Link></li>
+            <li><Link href="/tryon?mode=photo" className="transition-colors hover:text-[#8f6a88]">Try-On</Link></li>
+            <li><Link href="/studio" className="transition-colors hover:text-[#8f6a88]">Design Editor</Link></li>
             <li><Link href="/about" className="transition-colors hover:text-[#8f6a88]">About Us</Link></li>
             <li><Link href="/contact" className="transition-colors hover:text-[#8f6a88]">Contact Us</Link></li>
             <li><Link href="/community" className="transition-colors hover:text-[#8f6a88]">Community</Link></li>
