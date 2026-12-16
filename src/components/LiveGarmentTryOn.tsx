@@ -23,8 +23,11 @@ function sameAspect(width: number, height: number, reference: { width: number; h
 }
 function clearCanvas(canvas: HTMLCanvasElement | null) { canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height); }
 
-export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose }: {
+export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile }: {
   selectedImageSrc?: string; inputSource?: "webcam" | "photo"; partMaskSrc?: string | null; onClose?: () => void;
+  // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
+  // instead of straight into the fitting; the garment comes back through selectedImageSrc
+  onGarmentFile?: (file: File) => void;
 }) {
   const [source, setSource] = useState<Source>(inputSource);
   const [kind, setKind] = useState<GarmentKind>("top");
@@ -361,7 +364,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
             <option value="top">Top / shirt / jacket</option><option value="dress">Dress / long coat</option><option value="skirt">Skirt</option><option value="pants">Trousers / shorts</option><option value="custom">Custom silhouette · proportional placement</option>
           </select></label>
           {kind === "custom" && <label>Attach custom photo at<select aria-label="Custom attachment" className={input} value={attachment} onChange={(e) => setAttachment(e.target.value as typeof attachment)}><option value="shoulders">Shoulders</option><option value="hips">Waist / hips</option></select></label>}
-          <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => void pickImage(file, "garment"))} /></label>
+          <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => (onGarmentFile ? onGarmentFile(file) : void pickImage(file, "garment")))} /></label>
         </div>
         <p className="my-2 text-sm">{garment?.name ?? (selectedImageSrc ? "Using the selected Studio garment." : "No garment loaded.")}</p>
         <div className="flex flex-wrap items-center gap-3">

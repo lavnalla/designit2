@@ -18,6 +18,7 @@ vm.runInNewContext(outputText, {
   module, exports: module.exports,
   require: (id) => {
     if (id === "next/dynamic") return (loader) => {
+      if (String(loader).includes("GarmentDetector")) return () => React.createElement("div", { "data-detector": "garment" });
       const kind = String(loader).includes("LiveGarmentTryOn") ? "live" : "photo";
       return (props) => React.createElement("div", { "data-preview": kind, "data-garment": props.selectedImageSrc, "data-mask": props.partMaskSrc });
     };
@@ -60,4 +61,10 @@ test("standalone navigation follows the URL when the component's initial mode is
 
 test("embedded Studio mode stays independent of the surrounding page query", () => {
   assert.match(render({ embedded: true, initialMode: "photo" }, "live"), /data-preview="photo"/);
+});
+
+test("standalone page offers garment extraction as its own step above the try-on; Studio entry does not", () => {
+  assert.match(render({ initialMode: "photo" }), /data-detector="garment"[\s\S]*data-preview="photo"/);
+  assert.match(render({ initialMode: "live" }, "live"), /data-detector="garment"/);
+  assert.doesNotMatch(render({ embedded: true, initialMode: "photo", selectedImageSrc: "studio-render.png" }), /data-detector/);
 });

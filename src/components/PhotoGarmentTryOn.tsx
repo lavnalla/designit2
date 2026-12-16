@@ -99,8 +99,11 @@ function FilePicker({ label, accept, loadedName, disabled, onSelect }: {
   );
 }
 
-export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null }: {
+export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null, onGarmentFile }: {
   embedded?: boolean; selectedImageSrc?: string; partMaskSrc?: string | null;
+  // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
+  // instead of straight onto the photo; the garment comes back through selectedImageSrc
+  onGarmentFile?: (file: File) => void;
 } = {}) {
   //references to HTML elements and Three.js objects
   const mountRef = useRef<HTMLDivElement>(null);
@@ -397,7 +400,7 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     // The detector gives us targets on the person. The saved garment regions give us the fabric to move.
     const fit = getLandmarkShirtFit(targets, { width: W, height: H }, {
       width: garment.naturalWidth, height: garment.naturalHeight,
-      shoulders: shirtShoulders, rows: torsoRows, sleeves: measurements?.sleeves,
+      shoulders: shirtShoulders, bust: measurements?.anchors.bust, rows: torsoRows, sleeves: measurements?.sleeves,
     });
     resetWarp();
     setLengthWarp(fit.lengthWarp);
@@ -682,7 +685,7 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
       {landmarks && <p role="status">Body points ready. {landmarks.confidence === null ? "Confidence not supplied." : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
         {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
       {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
-      <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => load(file, "garment")} />
+      <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => (onGarmentFile ? onGarmentFile(file) : load(file, "garment"))} />
 
       {/* OPEN GARMENT EDITOR */}
       {garment && (

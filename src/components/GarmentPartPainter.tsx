@@ -2,6 +2,9 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { detectGarmentParts } from "../lib/garmentSegmenter";
+import { analyseBack, BACK_INSIDE_TINT, BACK_NECK_TINT, type BackAnalysis, type BackPoint } from "../lib/garmentBack";
+import { completeGarmentBySymmetry } from "../lib/garmentSymmetry";
+import { findSourceObjects, type SourceObject } from "../lib/sourceObjects";
 import { waitForPaint } from "./ProcessingHourglass";
 
 export type GarmentPart = "arm" | "body" | "neck" | "shoulders";
@@ -31,7 +34,29 @@ interface GarmentPartPainterProps {
   onContinue: () => void;
   onClose: () => void;
   continueLabel?: string;
+  /**
+   * The Studio's garment screen: extract the garment from the picture (when it shows more than the garment, or a
+   * person wearing it), and find the back of the garment (back neck, back part) to hide it in the try-on. Off for
+   * the region editors inside the try-ons.
+   */
+  extractAndBack?: boolean;
+  // The garment image to try on, when it was extracted here (called on save, before onSave)
+  onImageChange?: (src: string) => void;
 }
+
+const smallButton: React.CSSProperties = {
+  padding: "6px 10px",
+  borderRadius: "8px",
+  border: "1px solid rgba(148,163,184,0.4)",
+  background: "transparent",
+  color: "#cbd5e1",
+  fontSize: "11px",
+  fontWeight: 700,
+  cursor: "pointer",
+};
+const swatch = (rgb: number[]): React.CSSProperties => ({
+  width: "12px", height: "12px", borderRadius: "3px", display: "inline-block", background: `rgb(${rgb.join(",")})`,
+});
 
 export default function GarmentPartPainter({
   imageSrc,
@@ -39,7 +64,23 @@ export default function GarmentPartPainter({
   onContinue,
   onClose,
   continueLabel = "Continue to Webcam →",
+  extractAndBack = false,
+  onImageChange,
 }: GarmentPartPainterProps) {
+  // The picture as it came, and the garment extracted from it (when one was): the parts are marked on the latter
+  const [originalSrc] = useState(imageSrc);
+  const [extractedSrc, setExtractedSrc] = useState<string | null>(null);
+  const workingSrc = extractedSrc ?? imageSrc;
+  const [garments, setGarments] = useState<SourceObject[] | null>(null);
+  const [chosenGarment, setChosenGarment] = useState<string | null>(null);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  // The back of the garment, from the marked parts; the front neck points the user set; whether to hide the back
+  const [back, setBack] = useState<BackAnalysis | null>(null);
+  const [frontNeckPoints, setFrontNeckPoints] = useState<BackPoint[]>([]);
+  const [isMarkingFrontNeck, setIsMarkingFrontNeck] = useState(false);
+  const [hideBack, setHideBack] = useState(true);
+  const backRequestRef = useRef(0);
   const imageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isDrawingRef = useRef(false);
@@ -63,6 +104,12 @@ export default function GarmentPartPainter({
     img.onload = () => {
       if (cancelled) return;
       setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+      // (A new picture: what was marked on the last one no longer fits)
+      autoMaskImageRef.current = null;
+      setStrokes([]);
+      setFrontNeckPoints([]);
+      setBack(null);
+      setHasSaved(false);
 
       const imageCanvas = imageCanvasRef.current;
       if (imageCanvas) {
@@ -79,11 +126,11 @@ export default function GarmentPartPainter({
       }
     };
 
-    img.src = imageSrc;
+    img.src = workingSrc;
     return () => {
       cancelled = true;
     };
-  }, [imageSrc]);
+  }, [workingSrc]);
 
   const getCanvasPoint = (
     e: React.PointerEvent<HTMLCanvasElement>
@@ -146,6 +193,14 @@ export default function GarmentPartPainter({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const point = getCanvasPoint(e);
     if (!point) return;
+    if (isMarkingFrontNeck) {
+      const canvas = maskCanvasRef.current;
+      if (canvas?.width && canvas.height) {
+        setFrontNeckPoints((prev) => [...prev, { x: point.x / canvas.width, y: point.y / canvas.height }]);
+        setHasSaved(false);
+      }
+      return;
+    }
     isDrawingRef.current = true;
     lastPointRef.current = point;
     currentStrokeRef.current = { part: activePart, points: [point] };
@@ -188,7 +243,50 @@ export default function GarmentPartPainter({
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     autoMaskImageRef.current = null;
     setStrokes([]);
+    setFrontNeckPoints([]);
     setHasSaved(false);
+  };
+
+  // The back of the garment, from the parts as marked now (the back neck is found on the neck part)
+  const refreshBack = async (points: BackPoint[]) => {
+    if (!extractAndBack) return;
+    const request = ++backRequestRef.current;
+    const canvas = maskCanvasRef.current;
+    await Promise.resolve();
+    if (!canvas?.width || !canvas.height || request !== backRequestRef.current) return;
+    const result = await analyseBack(workingSrc, "", canvas.toDataURL("image/png"), points).catch(() => null);
+    if (request !== backRequestRef.current) return;
+    setBack(result);
+  };
+  const refreshBackRef = useRef(refreshBack);
+  useEffect(() => { refreshBackRef.current = refreshBack; });
+  // (Again whenever the marking or the points change)
+  useEffect(() => {
+    if (!imageSize) return;
+    void refreshBackRef.current(frontNeckPoints);
+  }, [strokes, frontNeckPoints, imageSize]);
+
+  // Extraction: the garments in the picture, cut out; one found is used straight away
+  const chooseGarment = async (garment: SourceObject | null) => {
+    setChosenGarment(garment?.id ?? null);
+    setIsMarkingFrontNeck(false);
+    // (Parts hidden in the picture, like a shoulder under long hair, filled in from the garment's other side)
+    setExtractedSrc(garment ? await completeGarmentBySymmetry(garment.imageDataUrl) : null);
+  };
+  const handleExtract = async () => {
+    setIsExtracting(true);
+    setExtractError(null);
+    try {
+      await waitForPaint();
+      const found = await findSourceObjects(originalSrc, undefined, { garmentsOnly: true });
+      setGarments(found);
+      if (!found.length) setExtractError("No garment found in this picture; its parts are marked on it as it is.");
+      else if (found.length === 1) await chooseGarment(found[0]);
+    } catch (err) {
+      setExtractError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsExtracting(false);
+    }
   };
 
   const handleAutoDetect = async () => {
@@ -196,7 +294,7 @@ export default function GarmentPartPainter({
     setAutoDetectError(null);
     try {
       await waitForPaint();
-      const data = await detectGarmentParts(imageSrc);
+      const data = await detectGarmentParts(workingSrc);
 
       const maskImg = new Image();
       await new Promise<void>((resolve, reject) => {
@@ -208,6 +306,7 @@ export default function GarmentPartPainter({
       autoMaskImageRef.current = maskImg;
       redrawStrokes(strokes);
       setHasSaved(false);
+      void refreshBack(frontNeckPoints);
     } catch (err) {
       setAutoDetectError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -223,13 +322,19 @@ export default function GarmentPartPainter({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imageSize, hasAutoRun]);
 
-  const handleSave = (): string | null => {
+  const handleSave = async (): Promise<string | null> => {
     const canvas = maskCanvasRef.current;
     if (!canvas) return null;
-    const maskDataUrl = canvas.toDataURL("image/png");
+    let maskDataUrl = canvas.toDataURL("image/png");
+    // (The back pieces marked as neck opening, so the photo try-on hides them)
+    if (extractAndBack && hideBack) {
+      const result = await analyseBack(workingSrc, "", maskDataUrl, frontNeckPoints).catch(() => null);
+      maskDataUrl = result?.hiddenBackMaskSrc ?? maskDataUrl;
+    }
+    if (extractedSrc) onImageChange?.(extractedSrc);
     try {
       window.localStorage.setItem(
-        `garmentPartMask:${imageSrc.slice(-64)}`,
+        `garmentPartMask:${workingSrc.slice(-64)}`,
         maskDataUrl
       );
     } catch (storageError) {
@@ -276,7 +381,7 @@ export default function GarmentPartPainter({
               margin: 0,
             }}
           >
-            Mark Garment Parts
+            {extractAndBack ? "Garment Detector" : "Mark Garment Parts"}
           </h3>
           <p style={{ color: "#94a3b8", fontSize: "11px", margin: "4px 0 0" }}>
             {isAutoDetecting
@@ -285,11 +390,51 @@ export default function GarmentPartPainter({
           </p>
         </div>
 
+        {extractAndBack && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                onClick={() => void handleExtract()}
+                disabled={isExtracting || isAutoDetecting}
+                style={{ ...smallButton, background: "#334155", border: "2px solid transparent", textTransform: "uppercase", opacity: isExtracting || isAutoDetecting ? 0.6 : 1, cursor: isExtracting ? "wait" : "pointer" }}
+              >
+                {isExtracting ? "Extracting…" : "✂️ Extract garment"}
+              </button>
+              <span style={{ color: "#94a3b8", fontSize: "11px" }}>
+                {extractedSrc ? "Marking the extracted garment." : "Cut the garment out of the picture first (a photo of someone wearing it, or more than one item)."}
+              </span>
+            </div>
+            {garments && garments.length > 0 && (
+              <div role="group" aria-label="Extracted garments" style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                {[null, ...garments].map((garment) => {
+                  const chosen = (garment?.id ?? null) === chosenGarment;
+                  return (
+                    <button
+                      key={garment?.id ?? "original"}
+                      type="button"
+                      aria-pressed={chosen}
+                      disabled={isAutoDetecting}
+                      onClick={() => void chooseGarment(garment)}
+                      style={{ ...smallButton, display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", width: "84px", border: chosen ? "2px solid #f8fafc" : smallButton.border, background: "#1e293b" }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element -- in-memory data URL cut-out */}
+                      <img src={garment?.imageDataUrl ?? originalSrc} alt="" style={{ height: "56px", width: "100%", objectFit: "contain", background: "#f1f5f9", borderRadius: "6px" }} />
+                      {garment ? garment.label || "Item" : "Whole picture"}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {extractError && <p style={{ color: "#fca5a5", fontSize: "11px", margin: 0 }}>{extractError}</p>}
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
           {(Object.keys(PART_COLORS) as GarmentPart[]).map((part) => (
             <button
               key={part}
-              onClick={() => setActivePart(part)}
+              onClick={() => { setActivePart(part); setIsMarkingFrontNeck(false); }}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -297,7 +442,7 @@ export default function GarmentPartPainter({
                 padding: "8px 12px",
                 borderRadius: "8px",
                 border:
-                  activePart === part
+                  activePart === part && !isMarkingFrontNeck
                     ? "2px solid #f8fafc"
                     : "2px solid transparent",
                 background: "#1e293b",
@@ -349,6 +494,42 @@ export default function GarmentPartPainter({
           </p>
         )}
 
+        {extractAndBack && back && (back.backNeck || back.backInside || back.open) && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px", color: "#cbd5e1", fontSize: "11px" }}>
+            <span style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "center" }}>
+              {back.backNeck && <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}><span aria-hidden style={swatch(BACK_NECK_TINT)} />Back neck</span>}
+              {back.backInside && <span style={{ display: "inline-flex", gap: "4px", alignItems: "center" }}><span aria-hidden style={swatch(BACK_INSIDE_TINT)} />Back part</span>}
+              <label style={{ display: "inline-flex", gap: "6px", alignItems: "center" }}>
+                <input type="checkbox" checked={hideBack} onChange={(e) => { setHideBack(e.target.checked); setHasSaved(false); }} />
+                Hide the back neck and back part in the photo try-on
+              </label>
+            </span>
+            {back.open && (
+              <span style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  aria-pressed={isMarkingFrontNeck}
+                  onClick={() => setIsMarkingFrontNeck((on) => !on)}
+                  style={{ ...smallButton, border: isMarkingFrontNeck ? "2px solid #f8fafc" : smallButton.border, background: "#1e293b" }}
+                >
+                  📍 Front neck points
+                </button>
+                {frontNeckPoints.length > 0 && (
+                  <>
+                    <button type="button" style={smallButton} onClick={() => { setFrontNeckPoints((prev) => prev.slice(0, -1)); setHasSaved(false); }}>Undo point</button>
+                    <button type="button" style={smallButton} onClick={() => { setFrontNeckPoints([]); setHasSaved(false); }}>Reset points</button>
+                  </>
+                )}
+                <span style={{ color: "#94a3b8" }}>
+                  {isMarkingFrontNeck
+                    ? "Click along the front edge of the neckline (where the front fabric meets the back part), a few points from left to right."
+                    : "Back part wrong? Turn on front neck points and click along the front edge of the neckline."}
+                </span>
+              </span>
+            )}
+          </div>
+        )}
+
         <div
           style={{
             position: "relative",
@@ -381,6 +562,15 @@ export default function GarmentPartPainter({
               touchAction: "none",
             }}
           />
+          {extractAndBack && back?.overlaySrc && (
+            // eslint-disable-next-line @next/next/no-img-element -- in-memory data URL overlay
+            <img
+              src={back.overlaySrc}
+              alt=""
+              aria-hidden
+              style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}
+            />
+          )}
           {isAutoDetecting && (
             // Hourglass over the picture while auto-detect runs; also blocks painting until it's done
             <div
@@ -460,7 +650,7 @@ export default function GarmentPartPainter({
             Cancel
           </button>
           <button
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             style={{
               padding: "8px 14px",
               borderRadius: "8px",
@@ -476,9 +666,9 @@ export default function GarmentPartPainter({
             Save Outline
           </button>
           <button
-            onClick={() => {
-              if (isAutoDetecting) return;
-              if (!hasSaved) handleSave();
+            onClick={async () => {
+              if (isAutoDetecting || isExtracting) return;
+              if (!hasSaved) await handleSave();
               onContinue();
             }}
             disabled={isAutoDetecting}

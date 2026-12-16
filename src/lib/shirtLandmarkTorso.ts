@@ -10,7 +10,8 @@ type Point = { x: number; y: number };
 type PointPair = { left: Point; right: Point };
 type ImageSize = { width: number; height: number };
 type Placement = ReturnType<typeof getShoulderAlignment>;
-type Garment = ImageSize & { shoulders?: PointPair | null; rows: readonly GarmentRowBoundary[] };
+// (bust: a halter's bust line, fitted to the wearer's chest instead of shoulders to shoulders)
+type Garment = ImageSize & { shoulders?: PointPair | null; bust?: PointPair | null; rows: readonly GarmentRowBoundary[] };
 type LengthWarp = { scale: number; anchor?: { y: number; shoulderLineSlope: number } };
 type WaistWidthBand = { shoulderLineAtCenter: number; shoulderLineSlope: number; hemPosition: number };
 
@@ -99,11 +100,71 @@ function getWaistFit(
   };
 }
 
+/** On top of the shoulders: each target (an edge or a joint) raised to the measured top of its shoulder. Null
+ * unless both tops were measured and are above their joints. */
+function onShoulderTops(person: PersonLandmarks, targets: PointPair): PointPair | null {
+  const tops = person.shoulderTops;
+  if (person.clamped || !tops?.left || !tops.right) return null;
+  const left = tops.left.y < person.shoulders.left.y ? tops.left : null;
+  const right = tops.right.y < person.shoulders.right.y ? tops.right : null;
+  if (!left || !right) return null;
+  return {
+    left: { x: targets.left.x, y: targets.left.y - (person.shoulders.left.y - left.y) },
+    right: { x: targets.right.x, y: targets.right.y - (person.shoulders.right.y - right.y) },
+  };
+}
+
+/** The wearer's chest, at bust height, as fractions of the photo: this far down from the shoulder line toward the
+ * hips, and this share of the shoulder joints' width across (the joints sit out on the shoulders, wider than the
+ * chest) */
+const CHEST_BELOW_SHOULDERS = 0.25;
+const CHEST_SHARE_OF_JOINTS = 0.8;
+function personChest(person: PersonLandmarks, preview: ImageSize): PointPair | null {
+  const hip = person.hips.left && person.hips.right ? midpoint(person.hips.left, person.hips.right) : person.hipCenter;
+  if (!hip) return null;
+  const px = (p: Point) => ({ x: p.x * preview.width, y: p.y * preview.height });
+  const left = px(person.shoulders.left), right = px(person.shoulders.right);
+  const middle = midpoint(left, right), hipPx = px(hip);
+  const centre = {
+    x: middle.x + (hipPx.x - middle.x) * CHEST_BELOW_SHOULDERS,
+    y: middle.y + (hipPx.y - middle.y) * CHEST_BELOW_SHOULDERS,
+  };
+  const half = { x: (right.x - left.x) * CHEST_SHARE_OF_JOINTS / 2, y: (right.y - left.y) * CHEST_SHARE_OF_JOINTS / 2 };
+  const norm = (p: Point) => ({ x: p.x / preview.width, y: p.y / preview.height });
+  return { left: norm({ x: centre.x - half.x, y: centre.y - half.y }), right: norm({ x: centre.x + half.x, y: centre.y + half.y }) };
+}
+
+/** A halter (no shoulders): its bust line on the wearer's chest, sized to the chest, not the dress's; its own
+ * length kept. Null when the garment isn't one or the hips aren't found (the chest's height needs them). */
+function getHalterFit(person: PersonLandmarks, preview: ImageSize, garment: Garment) {
+  const bust = garment.bust;
+  if (!bust || bust.right.x - bust.left.x < 1 || person.clamped) return null;
+  const chest = personChest(person, preview);
+  if (!chest) return null;
+  const placement = getShoulderAlignment(preview.width, preview.height, garment.width, garment.height, chest, bust);
+  return {
+    placement,
+    waistNarrowing: 0,
+    waistPosition: DEFAULT_WAIST_POSITION,
+    waistWidthBand: undefined,
+    lengthWarp: { scale: 1 } as LengthWarp,
+    lengthLimited: false,
+    usesShoulderEdges: false,
+    usesHips: false,
+    usesWaist: false,
+  };
+}
+
 /** Shoulders set placement. Hips and waist add local changes when the matching shirt regions exist. */
 export function getLandmarkTorsoFit(person: PersonLandmarks, preview: ImageSize, garment: Garment) {
+  const halter = getHalterFit(person, preview, garment);
+  if (halter) return halter;
   const shirtShoulders = measuredShoulders(garment);
   const shoulderEdges = shirtShoulders && usableShoulderEdges(person, preview);
-  const targetShoulders = liftShirtShoulders(shoulderEdges || person.shoulders, preview);
+  // The shirt's shoulder seam goes on top of the shoulders where they were measured; otherwise slightly above
+  // the detected shoulders (joints or edges)
+  const targetShoulders = onShoulderTops(person, shoulderEdges || person.shoulders) ??
+    liftShirtShoulders(shoulderEdges || person.shoulders, preview);
   const placement = getShoulderAlignment(preview.width, preview.height, garment.width, garment.height, targetShoulders, shirtShoulders);
   const hipCenter = person.hips.left && person.hips.right
     ? midpoint(person.hips.left, person.hips.right)

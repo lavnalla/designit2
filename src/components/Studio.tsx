@@ -12749,6 +12749,9 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
       {showPartPainter && renderedWorkspaceImg && (
         <GarmentPartPainter
           imageSrc={renderedWorkspaceImg}
+          // Garments only (jewellery goes straight to its try-on): extract the garment, find and hide its back
+          extractAndBack
+          onImageChange={(src) => setRenderedWorkspaceImg(src)}
           onSave={(maskDataUrl) => {
             setGarmentPartMask(maskDataUrl);
           }}
