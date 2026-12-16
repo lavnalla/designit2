@@ -1,10 +1,10 @@
 "use client";
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import AdSlot from "./AdSlot";
 import { CommunityShowcase } from "./CommunityShowcase";
 import { cormorant } from "../lib/fonts";
-import { ArrowRight, Camera, ChevronDown, Gem, Play, ScanSearch, Share2, Sparkles, Wand2 } from "lucide-react";
+import { ArrowRight, Camera, ChevronDown, Gem, Minimize2, Minus, Play, ScanSearch, Share2, Sparkles, Square, Wand2, X } from "lucide-react";
 
 const FAQS = [
   {
@@ -71,9 +71,156 @@ const HERO_BACKDROP =
   "radial-gradient(40rem 40rem at 50% 120%, rgba(126,34,206,0.30), transparent 60%)," +
   "linear-gradient(180deg, #0c1633 0%, #14244f 55%, #0a1229 100%)";
 
+// Whether the window is wide enough for the dots screen in the margin left of the hero's words (false while the
+// page is first drawn on the server). There the hero is moved 96 px right, so its words start 40 + 96 px into the
+// margin beside its 1280 px; the screen is as wide as fits there, 12 px clear of the window's edge and the words,
+// at most 220 px
+const WIDE_MARGIN = "(min-width: 1480px)";
+const MARGIN_SCREEN_WIDTH = "min(220px, calc((100vw - 1280px) / 2 + 112px))";
+function useWideMargin() {
+  return useSyncExternalStore(
+    (onChange) => {
+      const query = window.matchMedia(WIDE_MARGIN);
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia(WIDE_MARGIN).matches,
+    () => false,
+  );
+}
+
+// A small screen playing the dots demo over and over (reshaping a picture in the studio), like a little window:
+// its title bar minimizes it (just the bar left), maximizes it (the video large in the middle of the page, with
+// its controls) or closes it (till the page is loaded again); the video itself opens the design editor. Where it
+// goes and how big it is come from className and style
+function DotsScreen({ className, style }: { className: string; style?: React.CSSProperties }) {
+  const [state, setState] = useState<"open" | "minimized" | "maximized" | "closed">("open");
+  // (Esc shrinks the big one back)
+  useEffect(() => {
+    if (state !== "maximized") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setState("open");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [state]);
+  if (state === "closed") return null;
+
+  const button =
+    "flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#f3d98b]/80 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-[#f3d98b]";
+  const titleBar = (big: boolean) => (
+    <div className={`flex items-center justify-between gap-1 bg-[#0f1a3a] pl-2.5 pr-1 ${big ? "py-2" : "py-1"}`}>
+      <span
+        className={`flex min-w-0 items-center gap-1.5 font-black uppercase tracking-[0.14em] text-[#f3d98b] ${big ? "text-xs" : "text-[9px]"}`}
+      >
+        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-red-500" aria-hidden />
+        <span className="truncate">Reshape with dots</span>
+      </span>
+      <span className="flex shrink-0 items-center">
+        <button
+          type="button"
+          className={button}
+          aria-label={state === "minimized" ? "Show the dots video" : "Minimize the dots video"}
+          title={state === "minimized" ? "Show" : "Minimize"}
+          onClick={() => setState(state === "minimized" ? "open" : "minimized")}
+        >
+          <Minus size={12} aria-hidden />
+        </button>
+        <button
+          type="button"
+          className={button}
+          aria-label={big ? "Restore the dots video" : "Maximize the dots video"}
+          title={big ? "Restore" : "Maximize"}
+          onClick={() => setState(big ? "open" : "maximized")}
+        >
+          {big ? <Minimize2 size={12} aria-hidden /> : <Square size={10} aria-hidden />}
+        </button>
+        <button
+          type="button"
+          className={`${button} hover:bg-red-600`}
+          aria-label="Close the dots video"
+          title="Close"
+          onClick={() => setState("closed")}
+        >
+          <X size={13} aria-hidden />
+        </button>
+      </span>
+    </div>
+  );
+
+  return (
+    <>
+      <div
+        style={style}
+        className={`absolute z-20 overflow-hidden rounded-xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-[0_18px_45px_rgba(15,26,58,0.35)] ${className}`}
+      >
+        {titleBar(false)}
+        {state === "open" && (
+          <Link
+            href="/studio"
+            aria-label="Open the design editor: reshape a picture with dots"
+            className="block bg-black focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#f3d98b]"
+          >
+            <video
+              className="aspect-[8/5] w-full object-cover transition-opacity hover:opacity-90"
+              autoPlay
+              muted
+              loop
+              playsInline
+              preload="auto"
+              poster="/demo_video_dots_poster.jpg"
+              aria-hidden
+            >
+              <source src="/demo_video_dots.mp4" type="video/mp4" />
+            </video>
+          </Link>
+        )}
+      </div>
+      {state === "maximized" && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm md:p-10"
+          onClick={() => setState("open")}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reshape with dots: demo video"
+            className="w-full max-w-5xl overflow-hidden rounded-2xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {titleBar(true)}
+            {/* (No taller than the window leaves room for, with the bars above and below) */}
+            <video
+              className="aspect-[8/5] max-h-[calc(100svh-9rem)] w-full bg-black object-contain"
+              autoPlay
+              muted
+              loop
+              playsInline
+              controls
+              poster="/demo_video_dots_poster.jpg"
+            >
+              <source src="/demo_video_dots.mp4" type="video/mp4" />
+            </video>
+            <div className="flex justify-end bg-[#0f1a3a] px-3 py-2">
+              <Link
+                href="/studio"
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#c9973b] via-[#f3d98b] to-[#c9973b] px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a]"
+              >
+                Try it in the design editor <ArrowRight size={13} aria-hidden />
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function LandingPage() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [isDemoPopupOpen, setIsDemoPopupOpen] = useState(false);
+  // (One dots screen only, in one place or the other: two copies of the video, one hidden, keep it from playing)
+  const wideMargin = useWideMargin();
   const homepageAdSlot = process.env.NEXT_PUBLIC_GOOGLE_ADSENSE_HOME_SLOT;
   const demoVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -124,14 +271,18 @@ export default function LandingPage() {
       {/* (On a wide screen it's exactly the window under the header: the picture fills what the band of words
           at the bottom leaves, so nothing is cut off and nothing needs scrolling) */}
       <section className="relative overflow-hidden bg-white text-[#0f1a3a] lg:flex lg:h-[calc(100svh-95px)] lg:min-h-[34rem] lg:flex-col">
-        <div className="pointer-events-none absolute inset-0" aria-hidden>
+        <div className="pointer-events-none absolute inset-0 min-[1480px]:translate-x-24" aria-hidden>
           {/* (Filling the space beside the picture, from its edge to the window's, top to bottom) */}
           <div className="hero-ribbon-glow absolute -right-16 top-0 h-full w-[24rem] rotate-[-18deg]" />
           <div className="hero-ribbon absolute -right-48 -top-[14rem] h-[calc(100%+28rem)] w-[30rem] rotate-[-18deg] opacity-40 lg:-right-32 lg:opacity-90 xl:-right-24" />
         </div>
+        {/* (On a very wide screen, the dots screen in the empty margin left of the words, at the hero's top) */}
+        {wideMargin && <DotsScreen className="left-3 top-4" style={{ width: MARGIN_SCREEN_WIDTH }} />}
         {/* The picture is the star: it takes most of the width; the words sit small at its side. On a wide screen
             it's in the middle of the page: the words to its left, the ribbon to its right */}
-        <div className="relative mx-auto grid w-full max-w-6xl items-center gap-10 px-5 py-12 md:px-10 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(23rem,0.8fr)_1.2fr] lg:py-5 xl:max-w-7xl xl:grid-cols-[1fr_auto_1fr]">
+        {/* (With the dots screen in the margin, the words, the photo and the ribbon all a little to the right, to
+            leave it room) */}
+        <div className="relative mx-auto grid w-full max-w-6xl items-center gap-10 px-5 py-12 md:px-10 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(23rem,0.8fr)_1.2fr] lg:py-5 xl:max-w-7xl xl:grid-cols-[1fr_auto_1fr] min-[1480px]:left-24">
           <div>
             <p className="text-[10px] font-black uppercase tracking-[0.28em] text-[#a37625]">✦ Your atelier, in the browser</p>
             <h1 className={`${cormorant.className} mt-4 text-[2.8rem] font-semibold leading-[0.95] tracking-tight sm:text-6xl lg:text-[3.6rem]`}>
@@ -191,11 +342,16 @@ export default function LandingPage() {
               alt="The emerald necklace, redesigned from a diamond necklace"
               className="animate-float-soft absolute -left-2 bottom-8 w-[64%] drop-shadow-[0_18px_40px_rgba(16,185,129,0.55)] lg:left-[5%] xl:-right-[30%] xl:left-auto xl:w-[86%]"
             />
-            {/* The badge on the photo's top left corner, half out over the space beside it, clear of the model's
-                face (on a phone, at the bottom right over the runway) */}
-            <div className="absolute bottom-4 right-0 z-10 lg:bottom-auto lg:right-auto lg:left-0 lg:top-0 lg:-translate-x-[40%] xl:top-4 xl:-translate-x-1/2">
+            {/* The badge on the photo's top right corner, half out over the ribbon, clear of the model's face (on a
+                phone, at the bottom right over the runway) */}
+            <div className="absolute bottom-4 right-0 z-10 lg:bottom-auto lg:top-0 lg:translate-x-[30%] xl:top-4 xl:translate-x-1/2">
               {diamondsBadge}
             </div>
+            {/* The dots screen on the photo's top left corner, half out over the space beside it on a wide screen
+                (a very wide one has room for it in the margin, below) */}
+            {!wideMargin && (
+              <DotsScreen className="left-0 top-4 w-44 sm:w-56 lg:top-0 lg:w-60 lg:-translate-x-[30%] xl:top-4 xl:w-72 xl:-translate-x-1/3" />
+            )}
           </div>
 
           {/* (On a wide screen: the empty third column that keeps the picture in the middle of the page) */}
