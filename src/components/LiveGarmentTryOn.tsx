@@ -21,6 +21,8 @@ const imageTypes = "image/png,image/jpeg,image/webp";
 function sameAspect(width: number, height: number, reference: { width: number; height: number }) {
   return Math.abs(height - reference.height * width / reference.width) <= Math.max(1, width / reference.width);
 }
+// A phone or tablet: a touch screen as its main pointer
+function onPhone() { return typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches; }
 function clearCanvas(canvas: HTMLCanvasElement | null) { canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height); }
 
 export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile, studioGarment = false }: {
@@ -61,8 +63,10 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
   const [manualFrame, setManualFrame] = useState<BodyFrame | null>(null);
   const [trackingEpoch, setTrackingEpoch] = useState(0);
   const [rendererEpoch, setRendererEpoch] = useState(0);
-  const [resolution, setResolution] = useState(640);
-  const [renderDetail, setRenderDetail] = useState(3840);
+  // (A phone gets lighter defaults: 4K camera frames and graphics, and the most detailed tracking, run it out of
+  // memory)
+  const [resolution, setResolution] = useState(() => (onPhone() ? 384 : 640));
+  const [renderDetail, setRenderDetail] = useState(() => (onPhone() ? 1280 : 3840));
   const [occlusionMode, setOcclusionMode] = useState<OcclusionMode>("hands");
   const [settings, setSettings] = useState<FitSettings>(DEFAULT_FIT);
   const [mirror, setMirror] = useState(inputSource === "webcam");
@@ -411,7 +415,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
           <option value={256}>256px · faster</option><option value={384}>384px · balanced</option><option value={640}>640px · more detail</option>
         </select></label>
         <label>Preview detail<select aria-label="Preview detail" className={input} value={renderDetail} onChange={(event) => setRenderDetail(Number(event.target.value))}>
-          <option value={3840}>Full · up to 4K source detail</option><option value={1920}>Balanced · up to 1080p</option>
+          <option value={3840}>Full · up to 4K source detail</option><option value={1920}>Balanced · up to 1080p</option><option value={1280}>Light · up to 720p (phones)</option>
         </select></label>
       </div>
       {(photo?.name && source === "photo") && <p>{photo.name}</p>}{(clip?.name && source === "video") && <p>{clip.name} · Press Play using the video controls.</p>}
@@ -426,7 +430,8 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
           <canvas ref={matchedRef} data-testid="matched-source-frame" aria-label="Full-resolution person frame synchronized with the garment" className="absolute inset-0 h-full w-full" />
           <video ref={videoRef} muted={source === "webcam"} playsInline loop={source === "video"} src={source === "video" ? clip?.src : undefined}
             aria-label={source === "webcam" ? "Live camera feed" : "Uploaded person video"}
-            style={{ display: "none" }}
+            // (Kept in the page, though not seen: a phone's browser gives no frames from a video that isn't shown)
+            style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
             onLoadedMetadata={(event) => { const v = event.currentTarget; if (v.videoWidth) setSize({ width: v.videoWidth, height: v.videoHeight }); }}
             onResize={(event) => { const v = event.currentTarget; if (v.videoWidth) { setSize({ width: v.videoWidth, height: v.videoHeight }); mediaRevisionRef.current++; rendererRef.current?.clear(); } }}
             onSeeking={() => { if (source === "video") { mediaRevisionRef.current++; bodyRef.current = null; setLastFrame(null); setStatus("Seeking to a new frame…"); rendererRef.current?.clear(); clearCanvas(matchedRef.current); clearCanvas(foregroundRef.current); clearCanvas(debugRef.current); } }}

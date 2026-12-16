@@ -18,8 +18,8 @@ import { pickFabricSwatch, synthesizeFabricImage } from "../lib/fabricSynthesis"
 import { renderSketch } from "../lib/sketchRender";
 import { renderJewelry } from "../lib/jewelryRender";
 import { adminHeaders } from "../lib/adminAuth";
-import { parseFashionClasses } from "../lib/garmentSegmenter";
-import { findSourceObjects, preloadSourceObjectModels } from "../lib/sourceObjects";
+import { fashionModelError, parseFashionClasses } from "../lib/garmentSegmenter";
+import { findSourceObjects, guessWearable, preloadSourceObjectModels } from "../lib/sourceObjects";
 import { toParseCanvas } from "../lib/photoTryOnParsing";
 import { warpImage, type WarpDot } from "../lib/freeformWarp";
 import { fabricRegionAt } from "../lib/fabricRegion";
@@ -38,6 +38,8 @@ const cornerDotsOf = (width: number, height: number) => [
 ];
 // A click moving less than this (workspace units) puts a dot on the picture; more is a drag of the picture
 const DOT_CLICK_SLOP = 4;
+// The clothing model's garment classes (1, shirt, to 13, cape): a Source object of one is worn as a garment
+const LAST_CLOTHING_CLASS = 13;
 
 const MOBILE_BREAKPOINT = 1024;
 
@@ -260,6 +262,8 @@ const fabricImageRect = (
 interface DistortableShape {
   id: string;
   img: string;
+  // What the Source window found it to be (for the try-on to know what it's worn as)
+  wearable?: "garment" | "jewellery";
   fabricFillSrc?: string;
   fabricFillWidth?: number;
   fabricFillHeight?: number;
@@ -325,6 +329,7 @@ type DetectedSourceArticle = {
   id: string;
   label: string;
   classId: number;
+  jewellery?: boolean;
   imageDataUrl: string;
   bounds: { x: number; y: number; width: number; height: number };
   pixelCount: number;
@@ -1201,6 +1206,9 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
   const [tryOnSource, setTryOnSource] = useState<"webcam" | "photo">(
     "webcam",
   );
+  // Whether the try-on type was picked by hand; if not, the try-on works it out from the design (so a necklace
+  // isn't put through the garment steps)
+  const tryOnModePickedRef = useRef(false);
   // Arm/body/neck/shoulders outline saved from GarmentPartPainter
   const [garmentPartMask, setGarmentPartMask] = useState<string | null>(null);
 
@@ -1446,11 +1454,15 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     else setTimeout(start, 1500);
   }, [showSourceWindow]);
 
+  // (Why the clothing model couldn't look at the Source picture, if it couldn't: shown, as a phone has no
+  // console to look in)
+  const [sourceModelError, setSourceModelError] = useState<string | null>(null);
   const detectSourceObjects = async (src: string | null) => {
     if (!src) return;
     const request = ++sourceDetectRequestRef.current;
     setDetectedSourceArticles([]);
     setDetectedSourceFor(null);
+    setSourceModelError(null);
     setIsDetectingSourceArticles(true);
     try {
       await waitForPaint();
@@ -1464,8 +1476,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
       if (request !== sourceDetectRequestRef.current) return;
       setDetectedSourceArticles(objects);
       setDetectedSourceFor(src);
+      setSourceModelError(fashionModelError());
     } catch (error) {
       console.warn("Finding the objects in the Source picture failed", error);
+      if (request === sourceDetectRequestRef.current) {
+        setSourceModelError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       if (request === sourceDetectRequestRef.current) {
         setIsDetectingSourceArticles(false);
@@ -1616,6 +1632,11 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
         {
           id: `s-${Date.now()}`,
           img: article.imageDataUrl,
+          ...(article.jewellery
+            ? { wearable: "jewellery" as const }
+            : article.classId >= 1 && article.classId <= LAST_CLOTHING_CLASS
+              ? { wearable: "garment" as const }
+              : {}),
           dots,
           dims,
           // (Each one added a little apart from the last, not all on top of each other)
@@ -7724,11 +7745,12 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
               <div className="flex items-center overflow-hidden rounded-xl border-2 border-slate-300 bg-white shadow-sm md:flex">
                 <select
                   value={tryOnMode}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    tryOnModePickedRef.current = true;
                     setTryOnMode(
                       e.target.value as "garment" | "necklace" | "earrings",
-                    )
-                  }
+                    );
+                  }}
                   className="rounded-xl bg-white px-[clamp(0.3rem,0.6vw,0.5rem)] py-[clamp(0.2rem,0.4vw,0.375rem)] text-[length:clamp(0.5rem,0.75vw,0.6rem)] font-black uppercase text-slate-700 outline-none"
                 >
                   <option value="garment">Garment</option>
@@ -7793,9 +7815,18 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                       );
                       return;
                     }
+                    // (Not picked by hand: garment, necklace or earrings, from what the design is)
+                    let mode = tryOnMode;
+                    if (!tryOnModePickedRef.current) {
+                      // (What the Source window found the pictures on the workspace to be, if all the same)
+                      const known = new Set(workspaceShapes.map((shape) => shape.wearable));
+                      const knownAs = known.size === 1 ? [...known][0] : undefined;
+                      mode = await guessWearable(readyAsset, knownAs).catch(() => tryOnMode);
+                      setTryOnMode(mode);
+                    }
                     setRenderedWorkspaceImg(readyAsset);
                     // Jewellery needs no garment parts marked: straight to the try-on
-                    if (tryOnMode === "garment") setShowPartPainter(true);
+                    if (mode === "garment") setShowPartPainter(true);
                     else setShowTryOn(true);
                   }}
                   className={`${toolbarButtonInteractiveClass} min-w-0 max-w-[7.25rem] cursor-pointer font-black outline-none sm:max-w-none`}
@@ -9237,7 +9268,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                     <ProcessingHourglass
                       message={
                         detectedSourceArticles.length > 0
-                          ? "Checking for clothing someone is wearing..."
+                          ? "Checking for objects and clothes..."
                           : "Finding the objects in this picture..."
                       }
                       dim={detectedSourceArticles.length === 0}
@@ -9250,8 +9281,13 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                     <p className="mb-[clamp(0.35rem,1.2vh,1rem)] flex items-center gap-2 text-[11px] font-bold text-sky-700">
                       <span className="animate-spin">⏳</span>
                       {detectedSourceArticles.length > 0
-                        ? "Checking for clothing someone is wearing..."
+                        ? "Checking for objects and clothes..."
                         : "Finding the objects in this picture..."}
+                    </p>
+                  )}
+                  {!isDetectingSourceArticles && sourceModelError && (
+                    <p className="mb-[clamp(0.35rem,1.2vh,1rem)] break-words text-[11px] text-rose-600">
+                      The clothing model couldn&apos;t run on this device: {sourceModelError}
                     </p>
                   )}
                   {!isDetectingSourceArticles &&
@@ -11036,7 +11072,8 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                                       timestamp,
                                     };
                                   }
-                                  pressOnShapeRef.current = { shapeId: shape.id, x: c.x, y: c.y };
+                                  // (A dot only for the main button: a right click is for the menu)
+                                  if (e.button === 0) pressOnShapeRef.current = { shapeId: shape.id, x: c.x, y: c.y };
                                   setDraggingShapeId(shape.id);
                                   setDragOffset({
                                     x: c.x - shape.position.x,

@@ -15,13 +15,16 @@
 // too, while the models (loaded the first time they're needed) check for a person and their clothing.
 
 import { parseFashionClasses, preloadFashionModel } from "./garmentSegmenter";
-import { skinSharesOf } from "./photoTryOnParsing";
+import { parsePersonPhoto, skinSharesOf } from "./photoTryOnParsing";
+import { samShapes } from "./samSegmenter";
 
 export type SourceObject = {
   id: string;
   label: string;
   // The clothing model's class for it (0 when it couldn't tell)
   classId: number;
+  // Found by the jewellery pass: jewellery (worn as a necklace or earrings, not a garment)
+  jewellery?: boolean;
   // The object cut out, a PNG data URL
   imageDataUrl: string;
   // Where it is in the picture (its own pixels)
@@ -57,6 +60,17 @@ const TEXTURE_PIECES = 3;
 const PERSON_FACE = 0.002;
 const PERSON_SKIN = 0.04;
 const PERSON_SIDE = 384;
+// ... but with no face, skin that's under PERSON_HAND of the picture, nearly all (PERSON_HAND_ONE of it) one
+// piece reaching in from its edge, is a hand holding something up (earrings held up beside a necklace on a
+// bust), not a person
+const PERSON_HAND = 0.12;
+const PERSON_HAND_ONE = 0.8;
+const BODY_SKIN = 2;
+// A face is one if the pose finds its nose and eyes (its landmarks), each at least this sure
+const POSE_NOSE = 0;
+const POSE_LEFT_EYE = 2;
+const POSE_RIGHT_EYE = 5;
+const FACE_SEEN = 0.5;
 // A garment less than this fraction of the size of a garment it touches is part of that one (the model unsure
 // what it was)
 const GARMENT_MERGE = 0.4;
@@ -66,6 +80,9 @@ const MIN_OBJECT = 0.002;
 // checked with the clothing model: a garment on its own (a blouse on a hanger). The object is that garment if
 // at least GARMENT_MATCH of each is the other (not a necklace on a display bust the model calls a top) ...
 const GARMENT_ALONE = 0.15;
+// ... and it's a garment, not jewellery on a display, if less than this of it is detail (a printed blouse about
+// half; necklaces on a bust nearly all)
+const GARMENT_DETAIL = 0.75;
 const GARMENT_MATCH = 0.6;
 // ... and then is only what's within this far of the garment (fraction of the picture's longer side; the
 // model's outline is soft), with anything thinner than twice GARMENT_THIN still on it (a hanger's bar and
@@ -726,13 +743,13 @@ function cutOut(
 // Item 2 ...), and repeated names too (Shoe 1, Shoe 2)
 function toObjects(
   img: HTMLImageElement,
-  found: Array<{ mask: Uint8Array; classId: number }>,
+  found: Array<{ mask: Uint8Array; classId: number; jewellery?: boolean }>,
   w: number,
   h: number,
 ): SourceObject[] {
   const fit = w / img.naturalWidth;
   const objects: Array<SourceObject & { order: number }> = [];
-  for (const { mask, classId } of found) {
+  for (const { mask, classId, jewellery } of found) {
     const box = { minX: w, minY: h, maxX: -1, maxY: -1 };
     let pixels = 0;
     for (let p = 0; p < w * h; p += 1) {
@@ -751,6 +768,7 @@ function toObjects(
       id: `object-${objects.length}-${Date.now()}`,
       label: CLASS_NAMES[classId] ?? "",
       classId,
+      ...(jewellery ? { jewellery } : {}),
       imageDataUrl: dataUrl,
       bounds,
       pixelCount: Math.round(pixels / (fit * fit)),
@@ -770,6 +788,7 @@ function toObjects(
       id: o.id,
       label,
       classId: o.classId,
+      ...(o.jewellery ? { jewellery: true } : {}),
       imageDataUrl: o.imageDataUrl,
       bounds: o.bounds,
       pixelCount: o.pixelCount,
@@ -779,16 +798,361 @@ function toObjects(
 
 // Whether there's a person in the picture: a face, or enough other skin (as the body parser sees them), looked
 // for in a small copy of it
-async function hasPerson(canvas: HTMLCanvasElement): Promise<boolean> {
+// (How: by a face, or only by skin, which might be a display bust's suede)
+// ... and the skin the body parser sees when it's checked whether it's a hand
+type Skin = { mask: Uint8Array; w: number; h: number };
+async function hasPerson(canvas: HTMLCanvasElement): Promise<{ by: "face" | "skin" | null; skin: Skin | null }> {
   const fit = Math.min(1, PERSON_SIDE / Math.max(canvas.width, canvas.height));
   const small = document.createElement("canvas");
   small.width = Math.max(1, Math.round(canvas.width * fit));
   small.height = Math.max(1, Math.round(canvas.height * fit));
   const ctx = small.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return false;
+  if (!ctx) return { by: null, skin: null };
   ctx.drawImage(canvas, 0, 0, small.width, small.height);
   const { face, skin } = await skinSharesOf(ctx.getImageData(0, 0, small.width, small.height));
-  return face >= PERSON_FACE || skin >= PERSON_SKIN;
+  if (face >= PERSON_FACE) {
+    // (A face, if the pose finds its nose and eyes: a display bust's neck isn't one)
+    const { pose } = await parsePersonPhoto(small);
+    const seen = (k: number) => (pose?.[k]?.visibility ?? 0) >= FACE_SEEN;
+    return { by: seen(POSE_NOSE) && seen(POSE_LEFT_EYE) && seen(POSE_RIGHT_EYE) ? "face" : "skin", skin: null };
+  }
+  if (skin < PERSON_SKIN) return { by: null, skin: null };
+  if (skin >= PERSON_HAND) return { by: "skin", skin: null };
+  const hand = await justAHand(small);
+  return { by: hand.isHand ? null : "skin", skin: hand.skin };
+}
+
+// Whether a picture's skin (no face) is one piece reaching in from its edge: a hand (and the skin)
+async function justAHand(canvas: HTMLCanvasElement): Promise<{ isHand: boolean; skin: Skin | null }> {
+  const { human } = await parsePersonPhoto(canvas);
+  const { width: w, height: h } = canvas;
+  const skin = new Uint8Array(w * h);
+  let total = 0;
+  for (let p = 0; p < w * h; p += 1) {
+    if (human[p] !== BODY_SKIN) continue;
+    skin[p] = 1;
+    total += 1;
+  }
+  if (!total) return { isHand: false, skin: null };
+  const found = { mask: skin, w, h };
+  const { labels, count } = labelParts(skin, w, h);
+  const sizes = new Int32Array(count + 1);
+  for (let p = 0; p < w * h; p += 1) sizes[labels[p]] += 1;
+  let biggest = 1;
+  for (let k = 2; k <= count; k += 1) if (sizes[k] > sizes[biggest]) biggest = k;
+  if (sizes[biggest] < total * PERSON_HAND_ONE) return { isHand: false, skin: found };
+  for (let x = 0; x < w; x += 1) {
+    if (labels[x] === biggest || labels[(h - 1) * w + x] === biggest) return { isHand: true, skin: found };
+  }
+  for (let y = 0; y < h; y += 1) {
+    if (labels[y * w] === biggest || labels[y * w + w - 1] === biggest) return { isHand: true, skin: found };
+  }
+  return { isHand: false, skin: found };
+}
+
+// Jewellery in a photo (necklaces on a display bust, earrings held up beside them), by the Segment Anything
+// model: asked about the busy parts of the picture (its detail, the top JEWEL_BUSY_TOP of how much its
+// brightness varies close round each pixel) on a JEWEL_GRID x JEWEL_GRID grid, the shapes it's fairly sure of
+// (JEWEL_SCORE) that are mostly detail (JEWEL_DETAIL), JEWEL_MIN to JEWEL_MAX of the picture and running along
+// little of its edge (JEWEL_EDGE) are put together; only the detail in them, and what's next to it, is kept (not
+// the smooth display under a necklace), in its separate pieces (parts JEWEL_JOIN apart joined). A shape it's
+// very sure of (JEWEL_SURE, and as stable) that's JEWEL_ONE_MIN to JEWEL_ONE_MAX of the picture comes out on its
+// own (earrings touching a necklace)
+const JEWEL_GRID = 12;
+const JEWEL_BUSY_TOP = 0.3;
+const JEWEL_SCORE = 0.7;
+// ... or, less sure (JEWEL_SCORE_LOW), plainly jewellery: JEWEL_DETAIL_PLAIN detail, or JEWEL_OWN_PLAIN not the
+// display
+const JEWEL_SCORE_LOW = 0.45;
+const JEWEL_DETAIL_PLAIN = 0.65;
+const JEWEL_OWN_PLAIN = 0.9;
+const JEWEL_DETAIL = 0.6;
+const JEWEL_MIN = 0.003;
+const JEWEL_MAX = 0.45;
+const JEWEL_EDGE = 0.15;
+const JEWEL_JOIN = 0.004;
+// ... and bits smaller than this (of the picture) on their own are specks
+const JEWEL_SPECK = 0.0004;
+const JEWEL_SURE = 0.85;
+const JEWEL_STABLE = 0.9;
+const JEWEL_ONE_MIN = 0.006;
+const JEWEL_ONE_MAX = 0.15;
+// The display under jewellery (see jewelleryBySam); a shape that's at least JEWEL_OWN not that is jewellery
+const JEWEL_COLOUR_STEP = 16;
+const JEWEL_COLOUR_SEEN = 20;
+const JEWEL_SURFACE_MORE = 2;
+const JEWEL_SURFACE_GRAIN = 14;
+const JEWEL_OWN = 0.65;
+// A shape on its own is at least JEWEL_SOLID left with the display taken out, touches the rest along no more
+// than JEWEL_CONTACT of what's round it, and is no more than JEWEL_WITHIN in the box round the rest
+const JEWEL_SOLID = 0.6;
+const JEWEL_CONTACT = 0.15;
+const JEWEL_WITHIN = 0.6;
+// A garment the clothing model sees that's this much jewellery found is that jewellery, not a garment
+const GARMENT_IS_JEWELLERY = 0.5;
+
+// The detail in a picture: where its brightness varies most close round each pixel (the top JEWEL_BUSY_TOP of it)
+function detailOf(data: Uint8ClampedArray, w: number, h: number) {
+  const n = w * h;
+  const lum = new Float32Array(n);
+  for (let p = 0; p < n; p += 1) lum[p] = 0.299 * data[p * 4] + 0.587 * data[p * 4 + 1] + 0.114 * data[p * 4 + 2];
+  const spread = localSpread(lum, w, h, Math.max(1, Math.round(Math.max(w, h) / 380)));
+  const sorted = Float32Array.from(spread).sort();
+  const cut = sorted[Math.floor(n * (1 - JEWEL_BUSY_TOP))];
+  const busy = new Uint8Array(n);
+  for (let p = 0; p < n; p += 1) if (spread[p] > cut) busy[p] = 1;
+  return { lum, busy };
+}
+
+async function jewelleryBySam(
+  img: HTMLImageElement,
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  // Skin the body parser saw (a hand holding things up): not jewellery
+  skin: Skin | null = null,
+): Promise<Array<{ mask: Uint8Array; classId: number }>> {
+  const n = w * h;
+  const side = Math.max(w, h);
+  // The detail
+  const { lum, busy } = detailOf(data, w, h);
+  // How much of what's round each grid point is detail (half or more: a point to ask about)
+  const sum = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y += 1) {
+    let row = 0;
+    for (let x = 0; x < w; x += 1) {
+      row += busy[y * w + x];
+      sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const r = Math.max(2, Math.round(side / 120));
+  const points: Array<{ x: number; y: number }> = [];
+  for (let j = 0; j < JEWEL_GRID; j += 1) {
+    for (let i = 0; i < JEWEL_GRID; i += 1) {
+      const x = Math.floor(((i + 0.5) / JEWEL_GRID) * w);
+      const y = Math.floor(((j + 0.5) / JEWEL_GRID) * h);
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1), y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      const count = sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] - sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0];
+      if (count >= (x1 - x0) * (y1 - y0) * 0.5) points.push({ x: (i + 0.5) / JEWEL_GRID, y: (j + 0.5) / JEWEL_GRID });
+    }
+  }
+  if (!points.length) return [];
+  const { shapes, cw, ch } = await samShapes(img, img.naturalWidth, img.naturalHeight, points);
+  if (!shapes.length) return [];
+
+  // A shape at the work size, and how much of it is detail
+  const up = (mask: Uint8Array) => {
+    const out = new Uint8Array(n);
+    for (let y = 0; y < h; y += 1) {
+      const row = Math.min(ch - 1, Math.floor((y * ch) / h)) * cw;
+      for (let x = 0; x < w; x += 1) out[y * w + x] = mask[row + Math.min(cw - 1, Math.floor((x * cw) / w))];
+    }
+    return out;
+  };
+  const detailIn = (mask: Uint8Array) => {
+    let size = 0;
+    let detail = 0;
+    for (let y = 0; y < ch; y += 1) {
+      const by = Math.min(h - 1, Math.floor(((y + 0.5) * h) / ch));
+      for (let x = 0; x < cw; x += 1) {
+        if (!mask[y * cw + x]) continue;
+        size += 1;
+        detail += busy[by * w + Math.min(w - 1, Math.floor(((x + 0.5) * w) / cw))];
+      }
+    }
+    return { size, detail: size ? detail / size : 0 };
+  };
+  const onEdge = (mask: Uint8Array) => {
+    let count = 0;
+    for (let x = 0; x < cw; x += 1) count += mask[x] + mask[(ch - 1) * cw + x];
+    for (let y = 0; y < ch; y += 1) count += mask[y * cw] + mask[y * cw + cw - 1];
+    return count / (2 * (cw + ch));
+  };
+
+  const area = cw * ch;
+  // (The model is less sure of a whole piece of jewellery, so a shape it's less sure of counts if it's plainly
+  // jewellery: all detail, or nearly none of it the display)
+  const fair = (shape: { score: number; mask: Uint8Array }) => {
+    if (shape.score < JEWEL_SCORE_LOW) return false;
+    const { size } = detailIn(shape.mask);
+    return size >= area * JEWEL_MIN && size <= area * JEWEL_MAX && onEdge(shape.mask) <= JEWEL_EDGE;
+  };
+
+  // The core: the shapes that are mostly detail (sparkling stones, metalwork), only their detail
+  const coreLow = new Uint8Array(area);
+  for (const shape of shapes) {
+    if (!fair(shape) || detailIn(shape.mask).detail < (shape.score >= JEWEL_SCORE ? JEWEL_DETAIL : JEWEL_DETAIL_PLAIN)) continue;
+    for (let p = 0; p < area; p += 1) if (shape.mask[p]) coreLow[p] = 1;
+  }
+  if (!coreLow.some((v) => v)) return [];
+  const core = up(coreLow);
+  const nearDetail = grow(busy, w, h, Math.max(1, Math.round(side / 250)));
+  for (let p = 0; p < n; p += 1) if (!nearDetail[p]) core[p] = 0;
+
+  // The display's and background's colours (the bust, a hand holding things up, the wall): each colour (in
+  // steps of JEWEL_COLOUR_STEP) much more common (JEWEL_SURFACE_MORE times) round the core than in it; what's one
+  // of those and smoother than JEWEL_SURFACE_GRAIN is the display, made see-through (not a smooth polished
+  // stone of another colour, an emerald drop)
+  const away = grow(core, w, h, Math.max(2, Math.round(side / 120)));
+  const bins = 256 / JEWEL_COLOUR_STEP;
+  const binOf = (p: number) =>
+    (Math.floor(data[p * 4] / JEWEL_COLOUR_STEP) * bins + Math.floor(data[p * 4 + 1] / JEWEL_COLOUR_STEP)) * bins +
+    Math.floor(data[p * 4 + 2] / JEWEL_COLOUR_STEP);
+  const round = new Float64Array(bins * bins * bins);
+  const inside = new Float64Array(bins * bins * bins);
+  let roundTotal = 0;
+  let insideTotal = 0;
+  for (let p = 0; p < n; p += 1) {
+    if (core[p]) {
+      inside[binOf(p)] += 1;
+      insideTotal += 1;
+    } else if (!away[p]) {
+      round[binOf(p)] += 1;
+      roundTotal += 1;
+    }
+  }
+  const displayColour = new Uint8Array(bins * bins * bins);
+  for (let b = 0; b < displayColour.length; b += 1) {
+    const roundShare = round[b] / Math.max(1, roundTotal);
+    const insideShare = inside[b] / Math.max(1, insideTotal);
+    if (round[b] >= JEWEL_COLOUR_SEEN && roundShare > insideShare * JEWEL_SURFACE_MORE) displayColour[b] = 1;
+  }
+  const grain = localSpread(lum, w, h, 1);
+  const surface = new Uint8Array(n);
+  for (let p = 0; p < n; p += 1) if (grain[p] < JEWEL_SURFACE_GRAIN && displayColour[binOf(p)]) surface[p] = 1;
+  if (skin) {
+    for (let y = 0; y < h; y += 1) {
+      const row = Math.min(skin.h - 1, Math.floor((y * skin.h) / h)) * skin.w;
+      for (let x = 0; x < w; x += 1) {
+        if (grain[y * w + x] < JEWEL_SURFACE_GRAIN && skin.mask[row + Math.min(skin.w - 1, Math.floor((x * skin.w) / w))]) {
+          surface[y * w + x] = 1;
+        }
+      }
+    }
+  }
+  // (How much of each low-resolution pixel is display)
+  const surfaceLow = new Float32Array(area);
+  const countLow = new Float32Array(area);
+  for (let y = 0; y < h; y += 1) {
+    const row = Math.min(ch - 1, Math.floor((y * ch) / h)) * cw;
+    for (let x = 0; x < w; x += 1) {
+      const q = row + Math.min(cw - 1, Math.floor((x * cw) / w));
+      countLow[q] += 1;
+      surfaceLow[q] += surface[y * w + x];
+    }
+  }
+  for (let q = 0; q < area; q += 1) if (countLow[q]) surfaceLow[q] /= countLow[q];
+  const ownShare = (mask: Uint8Array) => {
+    let size = 0;
+    let own = 0;
+    for (let q = 0; q < area; q += 1) {
+      if (!mask[q]) continue;
+      size += 1;
+      own += 1 - surfaceLow[q];
+    }
+    return size ? own / size : 0;
+  };
+
+  // The jewellery: the shapes that are mostly not the display, put together, without the display in them
+  const togetherLow = new Uint8Array(area);
+  const jewelShapes = shapes.filter(
+    (shape) => fair(shape) && ownShare(shape.mask) >= (shape.score >= JEWEL_SCORE ? JEWEL_OWN : JEWEL_OWN_PLAIN),
+  );
+  for (const shape of jewelShapes) for (let q = 0; q < area; q += 1) if (shape.mask[q]) togetherLow[q] = 1;
+  let jewel: Uint8Array = up(togetherLow);
+  for (let p = 0; p < n; p += 1) if (surface[p]) jewel[p] = 0;
+  jewel = grow(shrink(jewel, w, h, 1), w, h, 1);
+
+  // Shapes it's very sure of, solid (most of them left with the display taken out), on their own: biggest first,
+  // none mostly in one taken already
+  const candidates = jewelShapes
+    .filter((s) => s.score >= JEWEL_SURE && s.stability >= JEWEL_STABLE)
+    .map((s) => {
+      const whole = up(s.mask);
+      let wholeSize = 0;
+      let size = 0;
+      const mask = new Uint8Array(n);
+      for (let p = 0; p < n; p += 1) {
+        if (!whole[p]) continue;
+        wholeSize += 1;
+        if (jewel[p]) {
+          mask[p] = 1;
+          size += 1;
+        }
+      }
+      return { mask, size, solid: wholeSize ? size / wholeSize : 0 };
+    })
+    .filter((c) => c.solid >= JEWEL_SOLID && c.size >= n * JEWEL_ONE_MIN && c.size <= n * JEWEL_ONE_MAX)
+    .sort((a, b) => b.size - a.size);
+  let sure: Array<{ mask: Uint8Array; size: number }> = [];
+  for (const c of candidates) {
+    const inside = sure.some((t) => {
+      let both = 0;
+      for (let p = 0; p < n; p += 1) if (t.mask[p] && c.mask[p]) both += 1;
+      return both > c.size * 0.5;
+    });
+    if (!inside) sure.push(c);
+  }
+  // ... and only those that barely touch the rest (earrings held up by a necklace: not a necklace's own drop)
+  const rest = jewel.slice();
+  for (const t of sure) for (let p = 0; p < n; p += 1) if (t.mask[p]) rest[p] = 0;
+  // (... and lie mostly outside the box round the rest: a drop hangs within a necklace's)
+  let restLeft = w, restRight = -1, restTop = h, restBottom = -1;
+  for (let p = 0; p < n; p += 1) {
+    if (!rest[p]) continue;
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x < restLeft) restLeft = x;
+    if (x > restRight) restRight = x;
+    if (y < restTop) restTop = y;
+    if (y > restBottom) restBottom = y;
+  }
+  sure = sure.filter((t) => {
+    let within = 0;
+    for (let p = 0; p < n; p += 1) {
+      if (!t.mask[p]) continue;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (x >= restLeft && x <= restRight && y >= restTop && y <= restBottom) within += 1;
+    }
+    if (within > t.size * JEWEL_WITHIN) return false;
+    const ring = grow(t.mask, w, h, 4);
+    let ringSize = 0;
+    let touching = 0;
+    for (let p = 0; p < n; p += 1) {
+      if (!ring[p] || t.mask[p]) continue;
+      ringSize += 1;
+      touching += rest[p];
+    }
+    return touching <= ringSize * JEWEL_CONTACT;
+  });
+  for (const t of sure) {
+    const off = grow(t.mask, w, h, 2);
+    for (let p = 0; p < n; p += 1) if (off[p]) jewel[p] = 0;
+  }
+
+  // (Specks of the display's shadow left round it dropped)
+  {
+    const specks = labelParts(jewel, w, h);
+    const speckSize = new Int32Array(specks.count + 1);
+    for (let p = 0; p < n; p += 1) speckSize[specks.labels[p]] += 1;
+    for (let p = 0; p < n; p += 1) if (jewel[p] && speckSize[specks.labels[p]] < n * JEWEL_SPECK) jewel[p] = 0;
+  }
+
+  // The rest in its separate pieces, biggest first
+  const join = Math.max(2, Math.round(side * JEWEL_JOIN));
+  const { labels, count } = labelParts(shrink(grow(jewel, w, h, join), w, h, join), w, h);
+  const sizes = new Int32Array(count + 1);
+  for (let p = 0; p < n; p += 1) if (jewel[p]) sizes[labels[p]] += 1;
+  const found: Array<{ mask: Uint8Array; size: number }> = [];
+  for (let k = 1; k <= count; k += 1) {
+    if (sizes[k] < n * JEWEL_ONE_MIN) continue;
+    const piece = new Uint8Array(n);
+    for (let p = 0; p < n; p += 1) if (labels[p] === k && jewel[p]) piece[p] = 1;
+    found.push({ mask: piece, size: sizes[k] });
+  }
+  found.sort((a, b) => b.size - a.size);
+  return [...found, ...sure].map(({ mask }) => ({ mask, classId: 0 }));
 }
 
 // Lets the browser paint and handle input between the heavy steps, so the page doesn't freeze for their sum
@@ -858,31 +1222,92 @@ export async function findSourceObjects(
   // and only if it found nothing is the clothing model's (a garment on its own, too plain to stand out).
   const byTexture = objectsByTexture(data, w, h).map((mask) => ({ mask, classId: 0 }));
   const early = toObjects(img, byTexture, w, h);
+  // (What the texture found, if it's a few things, might be jewellery)
+  const mightBeJewellery = byTexture.length > 0 && byTexture.length < TEXTURE_PIECES;
   if (early.length) onEarly?.(early);
   // (The person check first: the clothing model can hold up the page while it runs, so it's only run when
   // it's needed)
-  const person = await hasPerson(parseCanvas).catch(() => false);
+  const { by: personBy, skin } = await hasPerson(parseCanvas).catch(() => ({ by: null, skin: null }));
+  const person = personBy !== null;
   // (No person: the texture's answer stands, unless it's many pieces, which is a patterned garment broken up
   // (polka dots): then the clothing model has its say)
-  if (!person && byTexture.length && byTexture.length < TEXTURE_PIECES) {
-    // (A big object might be a garment on its own, on a hanger or a stand: the clothing model tells it from
-    // what it hangs on)
+  // (A person seen only by skin, no face, might be a display bust the colour of skin: jewellery on it is looked
+  // for too)
+  // (A big object might be a garment on its own, on a hanger or a stand: the clothing model tells it from what
+  // it hangs on, quickly. A garment that's mostly plain fabric is the answer; one that's mostly sparkle is
+  // jewellery on a display the clothing model takes for a top: the jewellery model looks at that)
+  let classes: Uint8Array | null = null;
+  const bigTexture = byTexture.some(({ mask }) => {
+    let size = 0;
+    for (let p = 0; p < w * h; p += 1) size += mask[p];
+    return size >= w * h * GARMENT_ALONE;
+  });
+  if (!person && mightBeJewellery && bigTexture) {
+    classes = await parseFashionClasses(parseCanvas).catch(() => null);
+    const alone = classes ? garmentsAlone(byTexture, classes, w, h) : null;
+    if (alone) {
+      const { busy } = detailOf(data, w, h);
+      const plain = alone.some(({ mask, classId }) => {
+        if (classId <= 0) return false;
+        let size = 0;
+        let detail = 0;
+        for (let p = 0; p < w * h; p += 1) {
+          if (!mask[p]) continue;
+          size += 1;
+          detail += busy[p];
+        }
+        return detail < size * GARMENT_DETAIL;
+      });
+      if (plain) {
+        report("texture, a garment on its own", alone);
+        return toObjects(img, alone, w, h);
+      }
+    }
+  }
+  let jewels: Array<{ mask: Uint8Array; classId: number }> = [];
+  if (personBy === "skin" || (!person && mightBeJewellery)) {
+    // The jewellery, each piece on its own, by the Segment Anything model (after the person check: run
+    // together, they slow each other down)
+    await breathe();
+    jewels = await jewelleryBySam(img, data, w, h, skin).catch((error) => {
+      console.warn("[Source objects] jewellery model failed:", error);
+      return [];
+    });
+  }
+  // (Skin seen and no jewellery found: someone's clothing, below)
+  if ((personBy === "skin" && jewels.length) || (!person && mightBeJewellery)) {
     const n = w * h;
+    const isJewel = new Uint8Array(n);
+    for (const { mask } of jewels) for (let p = 0; p < n; p += 1) if (mask[p]) isJewel[p] = 1;
+    // How much of a mask is jewellery found
+    const jewelShare = (mask: Uint8Array) => {
+      let size = 0;
+      let jewel = 0;
+      for (let p = 0; p < n; p += 1) {
+        if (!mask[p]) continue;
+        size += 1;
+        jewel += isJewel[p];
+      }
+      return size ? jewel / size : 0;
+    };
+    // (A big object, not jewellery found, might be a garment on its own, on a hanger or a stand: the clothing
+    // model tells it from what it hangs on)
     const big = byTexture.some(({ mask }) => {
       let size = 0;
       for (let p = 0; p < n; p += 1) size += mask[p];
-      return size >= n * GARMENT_ALONE;
+      return size >= n * GARMENT_ALONE && jewelShare(mask) < GARMENT_IS_JEWELLERY;
     });
-    const classes = big ? await parseFashionClasses(parseCanvas).catch(() => null) : null;
-    const alone = classes ? garmentsAlone(byTexture, classes, w, h) : null;
-    if (alone) {
-      report("texture, a garment on its own", alone);
-      return toObjects(img, alone, w, h);
-    }
-    report("texture", byTexture);
-    return early;
+    // (Skin seen: what the clothing model sees in the whole picture, the clothing someone's wearing)
+    if (!classes && (big || person)) classes = await parseFashionClasses(parseCanvas).catch(() => null);
+    const alone = classes ? (person ? objectsFromClothing(classes, w, h) : garmentsAlone(byTexture, classes, w, h)) : null;
+    // (A garment after the jewellery, unless it's mostly jewellery found already: necklaces on a display bust
+    // the clothing model calls a top, their pendants trimmed off)
+    const garments = (alone ?? []).filter(({ mask, classId }) => classId > 0 && jewelShare(mask) < GARMENT_IS_JEWELLERY);
+    const found = [...(jewels.length ? jewels.map((jewel) => ({ ...jewel, jewellery: true })) : byTexture), ...garments];
+    report(`${jewels.length ? "jewellery" : "texture"}${garments.length ? ", and a garment on its own" : ""}`, found);
+    return toObjects(img, found, w, h);
   }
-  const classes = await parseFashionClasses(parseCanvas).catch(() => null);
+  if (!classes) classes = await parseFashionClasses(parseCanvas).catch(() => null);
   const byClothing = classes ? objectsFromClothing(classes, w, h) : [];
   if (byClothing.length) {
     report(person ? "clothing (a person)" : "clothing (nothing clear by texture)", byClothing);
@@ -897,4 +1322,113 @@ export async function findSourceObjects(
 export function preloadSourceObjectModels() {
   preloadFashionModel();
   void skinSharesOf(new ImageData(8, 8)).catch(() => undefined);
+}
+
+// What a design is worn as, for the try-on: a garment if the clothing model sees clothing (its classes up to
+// LAST_GARMENT_CLASS, Cape) in at least WEARABLE_GARMENT of what's in the picture; else jewellery: a pair side by
+// side (two pieces, the smaller at least WEARABLE_PAIR of the larger) are earrings, one piece a necklace or
+// earrings by its shape (NECKLACE_...). Pieces under WEARABLE_SPECK of what's there don't count; a near-white pixel
+// (over WEARABLE_WHITE in each channel) is background
+const WEARABLE_GARMENT = 0.4;
+// ... unless this much of that is detail (a necklace about all of it, a printed blouse two thirds)
+const WEARABLE_JEWEL_DETAIL = 0.85;
+// ... or, in a whole photo (this much of it not plain white), this much
+const WEARABLE_WHOLE_PHOTO = 0.6;
+const WEARABLE_GARMENT_IN_PHOTO = 0.15;
+const WEARABLE_PAIR = 0.4;
+// A necklace: in the middle of it (this part of its width), less than NECKLACE_ROOM filled in its top
+// NECKLACE_TOP, and at least NECKLACE_LOW filled below NECKLACE_BOTTOM (necklaces none and three quarters; a
+// touching pair of earrings a sixth)
+const NECKLACE_MIDDLE = [0.4, 0.6];
+const NECKLACE_TOP = 0.3;
+const NECKLACE_ROOM = 0.15;
+const NECKLACE_BOTTOM = 0.75;
+const NECKLACE_LOW = 0.4;
+const WEARABLE_SPECK = 0.05;
+const WEARABLE_WHITE = 235;
+const WEARABLE_SIDE = 384;
+
+export type Wearable = "garment" | "necklace" | "earrings";
+
+/** Whether a design (a PNG, see-through or on white) is a garment, a necklace or earrings. */
+export async function guessWearable(src: string, known?: "garment" | "jewellery"): Promise<Wearable> {
+  // (Known from the Source window: a garment, or jewellery to tell a necklace from earrings by its shape)
+  if (known === "garment") return "garment";
+  const img = await loadImage(src);
+  const fit = Math.min(1, WEARABLE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * fit));
+  const h = Math.max(1, Math.round(img.naturalHeight * fit));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return "garment";
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const { data } = ctx.getImageData(0, 0, w, h);
+  const n = w * h;
+  const content = new Uint8Array(n);
+  let total = 0;
+  for (let p = 0; p < n; p += 1) {
+    const i = p * 4;
+    if (data[i] > WEARABLE_WHITE && data[i + 1] > WEARABLE_WHITE && data[i + 2] > WEARABLE_WHITE) continue;
+    content[p] = 1;
+    total += 1;
+  }
+  if (!total) return "garment";
+
+  const classes = known === "jewellery" ? null : await parseFashionClasses(canvas).catch(() => null);
+  if (classes) {
+    let garment = 0;
+    let garmentDetail = 0;
+    const { busy } = detailOf(data, w, h);
+    for (let p = 0; p < n; p += 1) {
+      if (!content[p] || classes[p] < 1 || classes[p] > LAST_GARMENT_CLASS) continue;
+      garment += 1;
+      garmentDetail += busy[p];
+    }
+    // (What it calls clothing is jewellery if it's nearly all detail: it takes a necklace for a top. A whole
+    // photo, no plain background round what's in it, is a garment once it sees some clothing in it)
+    const jewellery = garmentDetail >= garment * WEARABLE_JEWEL_DETAIL;
+    const wholePhoto = total >= n * WEARABLE_WHOLE_PHOTO;
+    if (!jewellery && garment >= total * (wholePhoto ? WEARABLE_GARMENT_IN_PHOTO : WEARABLE_GARMENT)) return "garment";
+  }
+
+  // (Pieces a little apart, like a chain's links, are one)
+  const { labels, count } = labelParts(grow(content, w, h, 2), w, h);
+  const pieces = Array.from({ length: count + 1 }, () => ({ size: 0, minX: w, maxX: -1, minY: h, maxY: -1 }));
+  for (let p = 0; p < n; p += 1) {
+    if (!content[p]) continue;
+    const piece = pieces[labels[p]];
+    const x = p % w;
+    const y = (p - x) / w;
+    piece.size += 1;
+    if (x < piece.minX) piece.minX = x;
+    if (x > piece.maxX) piece.maxX = x;
+    if (y < piece.minY) piece.minY = y;
+    if (y > piece.maxY) piece.maxY = y;
+  }
+  const real = pieces.slice(1).filter((piece) => piece.size >= total * WEARABLE_SPECK).sort((a, b) => b.size - a.size);
+  if (real.length >= 2 && real[1].size >= real[0].size * WEARABLE_PAIR) return "earrings";
+  const main = real[0];
+  if (!main) return "garment";
+  // A necklace has room for the neck at the top middle of it and its lowest point (or pendant) at the bottom
+  // middle; a pair of earrings touching has nothing below the middle, one earring its top at the top middle
+  const fillOf = (x0: number, x1: number, y0: number, y1: number) => {
+    const bw = main.maxX - main.minX + 1;
+    const bh = main.maxY - main.minY + 1;
+    let on = 0;
+    let all = 0;
+    for (let y = Math.floor(main.minY + bh * y0); y < main.minY + bh * y1; y += 1) {
+      for (let x = Math.floor(main.minX + bw * x0); x < main.minX + bw * x1; x += 1) {
+        all += 1;
+        on += content[y * w + x];
+      }
+    }
+    return on / Math.max(1, all);
+  };
+  const neckRoom = fillOf(NECKLACE_MIDDLE[0], NECKLACE_MIDDLE[1], 0, NECKLACE_TOP) < NECKLACE_ROOM;
+  const lowestPoint = fillOf(NECKLACE_MIDDLE[0], NECKLACE_MIDDLE[1], NECKLACE_BOTTOM, 1) >= NECKLACE_LOW;
+  return neckRoom && lowestPoint ? "necklace" : "earrings";
 }

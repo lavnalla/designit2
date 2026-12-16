@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { findSourceObjects, type SourceObject } from "../lib/sourceObjects";
-import { detectGarmentParts, preloadFashionModel } from "../lib/garmentSegmenter";
+import { detectGarmentParts, fashionModelError, preloadFashionModel } from "../lib/garmentSegmenter";
 import { analyseBack, BACK_INSIDE_TINT, BACK_NECK_TINT, type BackAnalysis as Analysis, type BackPoint as Point } from "../lib/garmentBack";
 import { completeGarmentBySymmetry } from "../lib/garmentSymmetry";
 
@@ -150,11 +150,21 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
       found = await findSourceObjects(url, undefined, { garmentsOnly: true });
       if (request !== requestRef.current) return;
       setObjects(found);
-      if (!found.length) setError("No garment was found in this picture. Try a clearer photo, or upload the garment directly in the try-on below.");
+      // (The clothing model's own failure said, as a phone has no console to look in)
+      const modelError = fashionModelError();
+      if (!found.length) {
+        setError(
+          modelError
+            ? `The clothing model couldn't run on this device (${modelError}). Upload the garment directly in the try-on below.`
+            : "No garment was found in this picture. Try a clearer photo, or upload the garment directly in the try-on below.",
+        );
+      }
     } catch (reason) {
       if (request !== requestRef.current) return;
       console.warn("Garment extraction failed", reason);
-      setError("Garment extraction failed. Try another picture, or upload the garment directly in the try-on below.");
+      setError(
+        `Garment extraction failed (${reason instanceof Error ? reason.message : String(reason)}). Try another picture, or upload the garment directly in the try-on below.`,
+      );
     } finally {
       if (request === requestRef.current) setDetecting(false);
     }
