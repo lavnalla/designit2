@@ -1,6 +1,11 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The parent folder has its own package-lock.json, which would otherwise make Next treat it as the
+  // project root and look for packages (e.g. tailwindcss) there
+  turbopack: {
+    root: __dirname,
+  },
   typescript: {
     ignoreBuildErrors: true,
   },
