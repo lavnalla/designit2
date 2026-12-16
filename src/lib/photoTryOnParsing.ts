@@ -47,6 +47,13 @@ function requestHuman(image: ImageData, faceOnly = false): Promise<HumanReply> {
   });
 }
 
+/** Closes the parsing worker, freeing its models, if it's not busy (it's started again when next needed). */
+export function releasePersonParser() {
+  if (pending.size) return;
+  worker?.terminate();
+  worker = null;
+}
+
 // The parsing worker, started once and kept (it keeps its models loaded between photos)
 function getWorker(): Worker {
   if (!worker) {

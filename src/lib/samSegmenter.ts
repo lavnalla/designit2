@@ -47,6 +47,16 @@ function getSessions() {
   return sessionsPromise;
 }
 
+/** Frees the model's memory (it's loaded again when next needed). */
+export async function releaseSam() {
+  const loaded = sessionsPromise;
+  sessionsPromise = null;
+  if (!loaded) return;
+  await loaded
+    .then(({ encoder, decoder }) => Promise.all([encoder.release(), decoder.release()]))
+    .catch(() => undefined);
+}
+
 /** Starts loading the model in the background. */
 export function preloadSam() {
   void getSessions().catch(() => {});

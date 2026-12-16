@@ -14,8 +14,8 @@
 // Things on a plain background are found at once, with no model; in a photo the texture's answer comes at once
 // too, while the models (loaded the first time they're needed) check for a person and their clothing.
 
-import { parseFashionClasses, preloadFashionModel } from "./garmentSegmenter";
-import { parsePersonPhoto, skinSharesOf } from "./photoTryOnParsing";
+import { lowMemoryDevice, parseFashionClasses, preloadFashionModel } from "./garmentSegmenter";
+import { parsePersonPhoto, releasePersonParser, skinSharesOf } from "./photoTryOnParsing";
 import { samShapes } from "./samSegmenter";
 
 export type SourceObject = {
@@ -1229,6 +1229,9 @@ export async function findSourceObjects(
   // it's needed)
   const { by: personBy, skin } = await hasPerson(parseCanvas).catch(() => ({ by: null, skin: null }));
   const person = personBy !== null;
+  // (On a phone, one model at a time: the person check's freed before the next is loaded)
+  const lowMemory = lowMemoryDevice();
+  if (lowMemory) releasePersonParser();
   // (No person: the texture's answer stands, unless it's many pieces, which is a patterned garment broken up
   // (polka dots): then the clothing model has its say)
   // (A person seen only by skin, no face, might be a display bust the colour of skin: jewellery on it is looked
@@ -1265,7 +1268,9 @@ export async function findSourceObjects(
     }
   }
   let jewels: Array<{ mask: Uint8Array; classId: number }> = [];
-  if (personBy === "skin" || (!person && mightBeJewellery)) {
+  // (Not on a phone: the jewellery model needs more memory than a phone gives a page, and it's reloaded; there
+  // the quick answer by texture stands)
+  if (!lowMemory && (personBy === "skin" || (!person && mightBeJewellery))) {
     // The jewellery, each piece on its own, by the Segment Anything model (after the person check: run
     // together, they slow each other down)
     await breathe();
@@ -1278,7 +1283,8 @@ export async function findSourceObjects(
   if ((personBy === "skin" && jewels.length) || (!person && mightBeJewellery)) {
     const n = w * h;
     const isJewel = new Uint8Array(n);
-    for (const { mask } of jewels) for (let p = 0; p < n; p += 1) if (mask[p]) isJewel[p] = 1;
+    // (On a phone, with no jewellery model, what the texture found stands for it)
+    for (const { mask } of lowMemory ? byTexture : jewels) for (let p = 0; p < n; p += 1) if (mask[p]) isJewel[p] = 1;
     // How much of a mask is jewellery found
     const jewelShare = (mask: Uint8Array) => {
       let size = 0;
@@ -1320,6 +1326,8 @@ export async function findSourceObjects(
 /** Starts loading the models a photo needs (the body parser that looks for a person, and the clothing model)
  * in the background, so they're ready by the time a photo is picked. */
 export function preloadSourceObjectModels() {
+  // (Not on a phone: loaded when needed, one at a time)
+  if (lowMemoryDevice()) return;
   preloadFashionModel();
   void skinSharesOf(new ImageData(8, 8)).catch(() => undefined);
 }
