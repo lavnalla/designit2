@@ -50,7 +50,16 @@ const hasWebGpu = () => typeof navigator !== "undefined" && "gpu" in navigator;
 let ortModulePromise: Promise<typeof import("onnxruntime-web")> | null = null;
 let sessionPromise: Promise<import("onnxruntime-web").InferenceSession> | null = null;
 
-async function getOrt() {
+// Models are set up one at a time: onnxruntime-web starts its runtime with the first, and two starting it at
+// once fail ("multiple calls to 'initWasm()'")
+let creating: Promise<unknown> = Promise.resolve();
+export function createOrtSession<T>(create: () => Promise<T>): Promise<T> {
+  const next = creating.then(create, create);
+  creating = next.catch(() => undefined);
+  return next;
+}
+
+export async function getOrt() {
   if (!ortModulePromise) {
     // (This version of onnxruntime-web asks the graphics card for its details with requestAdapterInfo(), which
     // newer browsers have replaced with an info property: without it, it quietly gives up on the graphics card)
@@ -85,14 +94,56 @@ export function preloadFashionModel() {
   });
 }
 
+// The clothing model's last failure (to show, as a phone has no console to look in), and whether its session
+// is on the processor already
+let lastFashionError: string | null = null;
+let onProcessor = false;
+export function fashionModelError() {
+  return lastFashionError;
+}
+
+function processorSession() {
+  onProcessor = true;
+  return getOrt().then((ort) =>
+    createOrtSession(() => ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"], logSeverityLevel: 3 })),
+  );
+}
+
+// The model run on these inputs: if it fails on the graphics card (a phone's may set it up and then run out of
+// memory running it), again on the processor, from then on
+async function runFashionModel(feeds: Record<string, import("onnxruntime-web").Tensor>) {
+  try {
+    const outputs = await (await getSession()).run(feeds);
+    lastFashionError = null;
+    return outputs;
+  } catch (error) {
+    if (onProcessor) {
+      lastFashionError = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+    console.warn("[Clothing model] failed on the graphics card, trying the processor:", error);
+    sessionPromise = processorSession();
+    try {
+      const outputs = await (await sessionPromise).run(feeds);
+      lastFashionError = null;
+      return outputs;
+    } catch (again) {
+      lastFashionError = again instanceof Error ? again.message : String(again);
+      throw again;
+    }
+  }
+}
+
 async function getSession() {
   if (!sessionPromise) {
     sessionPromise = getOrt().then((ort) =>
-      ort.InferenceSession.create(MODEL_URL, {
-        executionProviders: hasWebGpu() ? ["webgpu", "wasm"] : ["wasm"],
-        // (3: errors only)
-        logSeverityLevel: 3,
-      })
+      createOrtSession(() =>
+        ort.InferenceSession.create(MODEL_URL, {
+          executionProviders: hasWebGpu() ? ["webgpu", "wasm"] : ["wasm"],
+          // (3: errors only)
+          logSeverityLevel: 3,
+        }),
+      )
         .then((session) => {
           console.info(`[Clothing model] running on the ${hasWebGpu() ? "graphics card (WebGPU)" : "processor"}`);
           return session;
@@ -100,7 +151,7 @@ async function getSession() {
         .catch(() => {
           // (No adapter after all, or the model won't run on it: on the processor)
           console.info("[Clothing model] running on the processor (no WebGPU)");
-          return ort.InferenceSession.create(MODEL_URL, { executionProviders: ["wasm"], logSeverityLevel: 3 });
+          return processorSession();
         }),
     );
   }
@@ -144,8 +195,8 @@ function buildInputTensor(img: CanvasImageSource, ort: typeof import("onnxruntim
 /** The model's fashion class (0-46, 0 = none) for every pixel of the canvas: the low-resolution logits are
  * upsampled bilinearly before picking each pixel's best class, so class edges are smooth. */
 export async function parseFashionClasses(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  const [ort, session] = await Promise.all([getOrt(), getSession()]);
-  const outputs = await session.run({ pixel_values: buildInputTensor(canvas, ort) });
+  const ort = await getOrt();
+  const outputs = await runFashionModel({ pixel_values: buildInputTensor(canvas, ort) });
   const [, numClasses, outH, outW] = outputs.logits.dims as number[];
   const logits = outputs.logits.data as Float32Array;
   const plane = outH * outW;
@@ -184,10 +235,10 @@ export async function parseFashionClasses(canvas: HTMLCanvasElement): Promise<Ui
 }
 
 export async function detectGarmentParts(imageDataUrl: string): Promise<GarmentSegmentResult> {
-  const [ort, session, img] = await Promise.all([getOrt(), getSession(), loadImage(imageDataUrl)]);
+  const [ort, img] = await Promise.all([getOrt(), loadImage(imageDataUrl)]);
 
   const inputTensor = buildInputTensor(img, ort);
-  const outputs = await session.run({ pixel_values: inputTensor });
+  const outputs = await runFashionModel({ pixel_values: inputTensor });
   const logits = outputs.logits;
   const [, numClasses, outH, outW] = logits.dims as number[];
   const logitsData = logits.data as Float32Array;

@@ -53,12 +53,13 @@ export default function UnderConstructionBanner() {
       <div
         role="status"
         title={MESSAGE}
-        className={`pointer-events-none fixed bottom-4 right-4 z-[1000] border-2 border-black p-1.5 shadow-xl ${HAZARD_STRIPES}`}
+        // (On a phone, just a small sign in the corner, so it covers nothing in the studio)
+        className={`pointer-events-none fixed bottom-1 right-1 z-[1000] border border-black p-0.5 opacity-80 shadow-md sm:bottom-4 sm:right-4 sm:border-2 sm:p-1.5 sm:opacity-100 sm:shadow-xl ${HAZARD_STRIPES}`}
       >
-        <div className="flex items-center gap-2 bg-[#ffd23f] px-4 py-2 text-sm font-black uppercase tracking-widest text-black sm:text-base">
+        <div className="flex items-center gap-2 bg-[#ffd23f] px-1 py-0.5 text-xs font-black uppercase tracking-widest text-black sm:px-4 sm:py-2 sm:text-base">
           <span aria-hidden="true">🚧</span>
-          <span>Under Construction</span>
-          <span aria-hidden="true">🚧</span>
+          <span className="sr-only sm:not-sr-only">Under Construction</span>
+          <span aria-hidden="true" className="hidden sm:inline">🚧</span>
         </div>
       </div>
     );
