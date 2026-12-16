@@ -11,6 +11,10 @@ import type { GarmentPart } from "../components/GarmentPartPainter";
 const MODEL_URL = "/models/garment-segformer/model.onnx";
 const ONNXRUNTIME_WEB_VERSION = "1.17.3";
 const INPUT_SIZE = 512;
+// ... on a phone, smaller: at 512 the model takes most of a phone's memory for a page (over 800 MB); at 384 about
+// half that, its garments within a few percent of the same
+const PHONE_INPUT_SIZE = 384;
+const inputSize = () => (lowMemoryDevice() ? PHONE_INPUT_SIZE : INPUT_SIZE);
 
 const IMAGE_MEAN = [0.485, 0.456, 0.406];
 const IMAGE_STD = [0.229, 0.224, 0.225];
@@ -46,6 +50,15 @@ export type GarmentSegmentResult = {
 // The model runs on the graphics card (WebGPU) where the browser has one for it: many times quicker than on
 // the processor (WebAssembly), which it falls back to otherwise
 const hasWebGpu = () => typeof navigator !== "undefined" && "gpu" in navigator;
+
+/** A phone (a touch screen): little memory for a page (iPhone Safari reloads one that takes too much), so its
+ * models are loaded one at a time and freed when done with. */
+export function lowMemoryDevice() {
+  return typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches === true;
+}
+// (On a phone the clothing model runs on the processor: it's 8-bit, and the graphics card can't run those
+// steps, so they'd be copied back to the processor, the model held twice)
+const useGpu = () => hasWebGpu() && !lowMemoryDevice();
 
 let ortModulePromise: Promise<typeof import("onnxruntime-web")> | null = null;
 let sessionPromise: Promise<import("onnxruntime-web").InferenceSession> | null = null;
@@ -89,6 +102,8 @@ export async function getOrt() {
 /** Starts loading the model (download and set-up, a few seconds the first time), so it's ready when it's
  * first needed. */
 export function preloadFashionModel() {
+  // (Not on a phone: loaded when it's needed, not alongside whatever else is loaded)
+  if (lowMemoryDevice()) return;
   void getSession().catch(() => {
     sessionPromise = null;
   });
@@ -122,6 +137,8 @@ async function runFashionModel(feeds: Record<string, import("onnxruntime-web").T
       throw error;
     }
     console.warn("[Clothing model] failed on the graphics card, trying the processor:", error);
+    // (The failed one freed first, not held alongside)
+    await releaseFashionModel();
     sessionPromise = processorSession();
     try {
       const outputs = await (await sessionPromise).run(feeds);
@@ -134,18 +151,28 @@ async function runFashionModel(feeds: Record<string, import("onnxruntime-web").T
   }
 }
 
+/** Frees the clothing model's memory (it's loaded again when next needed). */
+export async function releaseFashionModel() {
+  const loaded = sessionPromise;
+  sessionPromise = null;
+  onProcessor = false;
+  if (!loaded) return;
+  await loaded.then((session) => session.release()).catch(() => undefined);
+}
+
 async function getSession() {
   if (!sessionPromise) {
     sessionPromise = getOrt().then((ort) =>
       createOrtSession(() =>
         ort.InferenceSession.create(MODEL_URL, {
-          executionProviders: hasWebGpu() ? ["webgpu", "wasm"] : ["wasm"],
+          executionProviders: useGpu() ? ["webgpu", "wasm"] : ["wasm"],
           // (3: errors only)
           logSeverityLevel: 3,
         }),
       )
         .then((session) => {
-          console.info(`[Clothing model] running on the ${hasWebGpu() ? "graphics card (WebGPU)" : "processor"}`);
+          onProcessor = !useGpu();
+          console.info(`[Clothing model] running on the ${useGpu() ? "graphics card (WebGPU)" : "processor"}`);
           return session;
         })
         .catch(() => {
@@ -168,18 +195,19 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /** Resize the image to the model's expected input size and build a
- * normalized, channel-planar [1,3,512,512] float32 tensor. */
+ * normalized, channel-planar [1,3,size,size] float32 tensor (inputSize()). */
 function buildInputTensor(img: CanvasImageSource, ort: typeof import("onnxruntime-web")) {
+  const size = inputSize();
   const canvas = document.createElement("canvas");
-  canvas.width = INPUT_SIZE;
-  canvas.height = INPUT_SIZE;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Could not create canvas context");
-  ctx.drawImage(img, 0, 0, INPUT_SIZE, INPUT_SIZE);
-  const { data } = ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE);
+  ctx.drawImage(img, 0, 0, size, size);
+  const { data } = ctx.getImageData(0, 0, size, size);
 
-  const floatData = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
-  const plane = INPUT_SIZE * INPUT_SIZE;
+  const floatData = new Float32Array(3 * size * size);
+  const plane = size * size;
   for (let i = 0; i < plane; i++) {
     const r = data[i * 4] / 255;
     const g = data[i * 4 + 1] / 255;
@@ -189,7 +217,7 @@ function buildInputTensor(img: CanvasImageSource, ort: typeof import("onnxruntim
     floatData[2 * plane + i] = (b - IMAGE_MEAN[2]) / IMAGE_STD[2];
   }
 
-  return new ort.Tensor("float32", floatData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  return new ort.Tensor("float32", floatData, [1, 3, size, size]);
 }
 
 /** The model's fashion class (0-46, 0 = none) for every pixel of the canvas: the low-resolution logits are
