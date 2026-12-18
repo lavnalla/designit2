@@ -76,6 +76,13 @@ const FACE_SEEN = 0.5;
 const GARMENT_MERGE = 0.4;
 // The smallest object kept (fraction of the picture)
 const MIN_OBJECT = 0.002;
+// A thing on a plain background that's a photo of its own (a screenshot of a shop's page: the product photo on
+// the white page, with the status bar and address bar): at least INSET_MIN of the picture, filling at least
+// INSET_FILL of the box round it (a garment on white about two thirds of it). It's looked at as a photo on its
+// own, unless what's found in it is about all of it (INSET_WHOLE: a square scarf, a framed print)
+const INSET_MIN = 0.15;
+const INSET_FILL = 0.92;
+const INSET_WHOLE = 0.85;
 // A photo with no person whose texture's answer has an object at least this big (fraction of the picture) is
 // checked with the clothing model: a garment on its own (a blouse on a hanger). The object is that garment if
 // at least GARMENT_MATCH of each is the other (not a necklace on a display bust the model calls a top) ...
@@ -307,6 +314,32 @@ function objectsOnPlainBackground(background: Uint8Array, w: number, h: number):
   for (let k = 1; k <= count; k += 1) masks.push(new Uint8Array(n));
   for (let p = 0; p < n; p += 1) if (thing[p] && labels[p]) masks[labels[p] - 1][p] = 1;
   return masks;
+}
+
+// The box of the largest thing on a plain background, if it's a photo of its own (see INSET_...), else null
+function photoInset(masks: Uint8Array[], w: number, h: number): { x: number; y: number; width: number; height: number } | null {
+  let best: { x: number; y: number; width: number; height: number } | null = null;
+  let bestSize = 0;
+  for (const mask of masks) {
+    const box = { minX: w, minY: h, maxX: -1, maxY: -1 };
+    let size = 0;
+    for (let p = 0; p < w * h; p += 1) {
+      if (!mask[p]) continue;
+      size += 1;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (x < box.minX) box.minX = x;
+      if (x > box.maxX) box.maxX = x;
+      if (y < box.minY) box.minY = y;
+      if (y > box.maxY) box.maxY = y;
+    }
+    if (size <= bestSize) continue;
+    bestSize = size;
+    const width = box.maxX - box.minX + 1;
+    const height = box.maxY - box.minY + 1;
+    best = size >= w * h * INSET_MIN && size >= width * height * INSET_FILL ? { x: box.minX, y: box.minY, width, height } : null;
+  }
+  return best;
 }
 
 // The mask shrunk by r pixels each way (a square)
@@ -1165,7 +1198,7 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 export async function findSourceObjects(
   src: string,
   onEarly?: (objects: SourceObject[]) => void,
-  { garmentsOnly = false }: { garmentsOnly?: boolean } = {},
+  { garmentsOnly = false, inset = false }: { garmentsOnly?: boolean; inset?: boolean } = {},
 ): Promise<SourceObject[]> {
   const img = await loadImage(src);
   const fit = Math.min(1, WORK_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
@@ -1200,7 +1233,20 @@ export async function findSourceObjects(
   // Things on a plain background: found at once, no model
   const background = plainBackground(data, w, h);
   if (background) {
-    const found = objectsOnPlainBackground(background, w, h).map((mask) => ({ mask, classId: 0 }));
+    const masks = objectsOnPlainBackground(background, w, h);
+    // (A photo on the plain background, a screenshot of a shop's page: what's in the photo is looked for)
+    const box = inset ? null : photoInset(masks, w, h);
+    if (box) {
+      const inner = await objectsInInset(img, box, w, onEarly, garmentsOnly).catch((error) => {
+        console.warn("[Source objects] photo in the picture failed:", error);
+        return null;
+      });
+      if (inner) {
+        report("a photo in the picture", inner.map((o) => ({ classId: o.classId })));
+        return inner;
+      }
+    }
+    const found = masks.map((mask) => ({ mask, classId: 0 }));
     report("plain background", found);
     return toObjects(img, found, w, h);
   }
@@ -1321,6 +1367,39 @@ export async function findSourceObjects(
   }
   report(person ? "texture (a person, no clothing)" : byTexture.length ? "texture (no clothing)" : "nothing", byTexture);
   return early;
+}
+
+// The objects in a photo that's part of a picture (box, in the picture looked at w wide), found as in a photo
+// on its own, where they are given in the whole picture; null if what's found is about all of the photo (it's
+// the thing itself: a square scarf on white)
+async function objectsInInset(
+  img: HTMLImageElement,
+  box: { x: number; y: number; width: number; height: number },
+  w: number,
+  onEarly: ((objects: SourceObject[]) => void) | undefined,
+  garmentsOnly: boolean,
+): Promise<SourceObject[] | null> {
+  const scale = img.naturalWidth / w;
+  // (A pixel in from the photo's edge each way: its border isn't the photo)
+  const x0 = Math.min(img.naturalWidth - 1, Math.round((box.x + 1) * scale));
+  const y0 = Math.min(img.naturalHeight - 1, Math.round((box.y + 1) * scale));
+  const x1 = Math.max(x0 + 1, Math.round((box.x + box.width - 1) * scale));
+  const y1 = Math.max(y0 + 1, Math.round((box.y + box.height - 1) * scale));
+  const crop = document.createElement("canvas");
+  crop.width = x1 - x0;
+  crop.height = y1 - y0;
+  const ctx = crop.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, x0, y0, crop.width, crop.height, 0, 0, crop.width, crop.height);
+  const place = (objects: SourceObject[]) =>
+    objects.map((o) => ({ ...o, bounds: { ...o.bounds, x: o.bounds.x + x0, y: o.bounds.y + y0 } }));
+  const found = await findSourceObjects(crop.toDataURL("image/png"), onEarly && ((early) => onEarly(place(early))), {
+    garmentsOnly,
+    inset: true,
+  });
+  if (!found.length) return null;
+  if (found.length === 1 && found[0].pixelCount >= crop.width * crop.height * INSET_WHOLE) return null;
+  return place(found);
 }
 
 /** Starts loading the models a photo needs (the body parser that looks for a person, and the clothing model)
