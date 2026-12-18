@@ -27,6 +27,8 @@ import {
 import { getLandmarkWaistWeight } from "../lib/shirtLandmarkTorso";
 import GarmentPartPainter from "./GarmentPartPainter";
 import PhotoTryOnLayer from "./PhotoTryOnLayer";
+import { swapGarmentOnPhoto } from "../lib/photoGarmentSwap";
+import { toParseCanvas } from "../lib/photoTryOnParsing";
 import BodyLandmarkOverlay from "./BodyLandmarkOverlay";
 import { detectPersonForFit } from "../lib/personPhotoAnalysis";
 import {
@@ -166,6 +168,26 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
   const [photoLayersOverride, setPhotoLayersOverride] = useState<boolean | null>(null);
   const person = personAsset?.image ?? null;
   const garment = garmentAsset?.image ?? null;
+  // The part-by-part swap (photoGarmentSwap): the person's clothes taken off and the garment's parts put on the
+  // matching parts of the body, for the person and garment it was made from
+  // (Two ways: fitted to the body, or the garment as it is, only placed and sized)
+  const [swap, setSwap] = useState<{ person: HTMLImageElement; garment: HTMLImageElement; fit: boolean; status: "working" | "done" | "failed"; url?: string; error?: string } | null>(null);
+  const currentSwap = swap && swap.person === person && swap.garment === garment ? swap : null;
+  const runSwap = (fit: boolean) => {
+    if (!person || !garment || currentSwap?.status === "working") return;
+    const request = { person, garment, fit };
+    setSwap({ ...request, status: "working" });
+    const same = (s: typeof swap) => s?.person === person && s.garment === garment && s.fit === fit;
+    void swapGarmentOnPhoto(toParseCanvas(person), garment.src, { fit })
+      .then(({ canvas, report }) => {
+        console.info("[Swap part by part]", fit ? "fit" : "as is", report);
+        setSwap((s) => (same(s) ? { ...request, status: "done", url: canvas.toDataURL("image/jpeg", 0.92) } : s));
+      })
+      .catch((error) => {
+        console.warn("[Swap part by part] failed", error);
+        setSwap((s) => (same(s) ? { ...request, status: "failed", error: error instanceof Error ? error.message : String(error) } : s));
+      });
+  };
   const canShowPhotoLayers = person !== null && garment !== null && !rendererError;
   //calculate the dimensions of the displayed person img
   //width is capped at 600 pixels to prevent and oversized canvas
@@ -729,6 +751,24 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
           </p>
         )}
       {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
+      <div style={{ margin: "8px 0 16px" }}>
+        <strong style={{ display: "block", marginBottom: 6 }}>Swap part by part (realistic)</strong>
+        {([true, false] as const).map((fit) => (
+          <button
+            key={fit ? "fit" : "as-is"}
+            style={{ ...buttonStyle, marginRight: 8, outline: currentSwap?.fit === fit ? "3px solid #f59e0b" : undefined }}
+            onClick={() => runSwap(fit)}
+            disabled={!person || !garment || currentSwap?.status === "working"}
+          >
+            {currentSwap?.status === "working" && currentSwap.fit === fit ? "Swapping…" : fit ? "Fit to my body" : "As is"}
+          </button>
+        ))}
+        <p style={{ margin: "6px 0" }}>Finds the arms, neck and body in your photo and in the garment, takes your own clothes off and puts each part of the garment on the matching part of you. <b>Fit to my body</b> shapes the garment to your figure (and lets a twirled skirt hang); <b>As is</b> keeps the garment&apos;s own shape. Takes up to a minute.</p>
+        {currentSwap?.status === "failed" && <p role="alert" style={{ color: "#b91c1c" }}>Swap failed: {currentSwap.error}</p>}
+        {currentSwap?.status === "done" && currentSwap.url && (
+          <img data-testid="swap-result" src={currentSwap.url} alt="You wearing the garment, swapped part by part" style={{ display: "block", width: "100%", maxWidth: W, borderRadius: 8 }} />
+        )}
+      </div>
       <div style={{ position: "relative", width: "100%", maxWidth: W, aspectRatio: person ? `${W} / ${H}` : undefined, minHeight: person ? undefined : 140, background: "#eee8e1", borderRadius: 8, overflow: "hidden" }}>
         {person && <img src={person.src} alt="Person used as the fitting background" style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />}
         {!person && <div data-testid="empty-preview" style={{ padding: 20 }}>

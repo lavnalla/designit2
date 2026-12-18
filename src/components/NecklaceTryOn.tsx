@@ -3,7 +3,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import Script from "next/script";
 import { parsePhoto, toParseCanvas } from "../lib/photoTryOnParsing";
-import type { PhotoParse, RGBAImage, TryOnReport } from "../lib/photoTryOn";
+import type { TryOnReport } from "../lib/photoTryOn";
+import { parseGarment, runTryOn } from "../lib/photoGarmentSwap";
 import { detectBodyAnchors } from "../cv/bodyAnchors";
 import { drawAnchors, isCvDebugEnabled } from "../cv/debugOverlay";
 import ProcessingHourglass, { waitForPaint } from "./ProcessingHourglass";
@@ -1905,53 +1906,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 // The webcam's live fit works on camera frames this many pixels on the long side (a photo is fitted at
 // PARSE_MAX_SIDE): smaller, so each fit comes back sooner
 const LIVE_FIT_MAX_SIDE = 640;
-
-// The garment picture's parse, kept for the garment it was made from: the webcam's live fit fits the same
-// garment over and over, and parsing it is half the work of each fit
-let garmentParseCache: { src: string; parse: Promise<PhotoParse> } | null = null;
-function parseGarment(garmentSrc: string): Promise<PhotoParse> {
-  if (garmentParseCache?.src !== garmentSrc) {
-    const parse = loadImage(garmentSrc).then((img) => parsePhoto(toParseCanvas(img)));
-    garmentParseCache = { src: garmentSrc, parse };
-    parse.catch(() => {
-      if (garmentParseCache?.parse === parse) garmentParseCache = null;
-    });
-  }
-  return garmentParseCache.parse;
-}
-
-// The try-on worker, started once and kept between fits (starting one takes a moment, each time)
-type TryOnReply = { id: number; image?: RGBAImage; report?: TryOnReport; error?: string };
-let tryOnWorker: Worker | null = null;
-let nextTryOnId = 0;
-const tryOnPending = new Map<number, { resolve: (r: TryOnReply) => void; reject: (e: Error) => void }>();
-function runTryOn(person: PhotoParse, garment: PhotoParse): Promise<{ image: RGBAImage; report: TryOnReport }> {
-  if (!tryOnWorker) {
-    tryOnWorker = new Worker(new URL("../lib/photoTryOn.worker.ts", import.meta.url), { type: "module" });
-    tryOnWorker.onmessage = (e: MessageEvent<TryOnReply>) => {
-      const request = tryOnPending.get(e.data.id);
-      if (!request) return;
-      tryOnPending.delete(e.data.id);
-      request.resolve(e.data);
-    };
-    tryOnWorker.onerror = (e) => {
-      // (A worker that failed can't answer: fail everything waiting, and start afresh next time)
-      for (const request of tryOnPending.values()) request.reject(new Error(e.message || "Try-on failed"));
-      tryOnPending.clear();
-      tryOnWorker?.terminate();
-      tryOnWorker = null;
-    };
-  }
-  const worker = tryOnWorker;
-  const id = nextTryOnId++;
-  return new Promise<TryOnReply>((resolve, reject) => {
-    tryOnPending.set(id, { resolve, reject });
-    worker.postMessage({ id, person, garment });
-  }).then((reply) => {
-    if (reply.error || !reply.image || !reply.report) throw new Error(reply.error ?? "Try-on failed");
-    return { image: reply.image, report: reply.report };
-  });
-}
 
 async function fitGarmentOnPhoto(
   person: HTMLCanvasElement,

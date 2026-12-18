@@ -114,6 +114,23 @@ const THIGH_SKIN = 0.32;
 const CALF_SKIN = 0.2;
 // A body (or garment) tilted less than this (radians, about 8 degrees) is treated as upright
 const UPRIGHT_TOLERANCE = 0.14;
+// The shoulders' line, painted bare: flat this far out from the middle (a share of the shoulder width: the base of
+// the neck), then sloping down SHOULDER_DROP by the shoulder tip, rounded off over the last SHOULDER_ROUND
+const SHOULDER_NECK = 0.18;
+const SHOULDER_DROP = 0.07;
+const SHOULDER_ROUND = 0.1;
+// A skirt's hem is at most this wide each side of the middle, as a share of the person's half hip width: HEM_BASE
+// at the hips, widening by HEM_FLARE more by the ankles (a model twirling her skirt in the garment photo spreads
+// it far wider than it hangs)
+const HEM_BASE = 1.1;
+const HEM_FLARE = 0.9;
+// A dress is fitted across the body from this far below the shoulders (a share of the shoulder width: about the
+// armpits), widened to reach FIT_COVER of the way past the body's edge each side, the fit eased in over FIT_RAMP
+// bands from there and smoothed over FIT_SMOOTH bands each way
+const FIT_FROM_ARMPITS = 0.35;
+const FIT_COVER = 1.04;
+const FIT_RAMP = 4;
+const FIT_SMOOTH = 3;
 
 // The waist's span (front view) per hip-joint distance
 const WAIST_PER_HIP_JOINTS = 1.45;
@@ -659,7 +676,23 @@ function bodyTorsoZone(body: Body) {
     add(bottom, scaleVec(across, bottomHalf)),
     add(bottom, scaleVec(across, -bottomHalf)),
   ];
-  const contains = (point: Vec) => {
+  // The shoulders' line along the top (a body's isn't flat: it slopes down from the neck to the shoulder tip
+  // and rounds off over the arm): how far below the top edge it is, at a distance from the middle
+  const shoulderLine = (fromMiddle: number) => {
+    const slope = (fromMiddle - shoulderWidth * SHOULDER_NECK) / (topHalf - shoulderWidth * SHOULDER_NECK);
+    let below = shoulderWidth * SHOULDER_DROP * Math.min(1, Math.max(0, slope));
+    const round = shoulderWidth * SHOULDER_ROUND;
+    const intoRound = fromMiddle - (topHalf - round);
+    if (intoRound > 0) below += round - Math.sqrt(Math.max(0, round * round - intoRound * intoRound));
+    return below;
+  };
+  const centreTop = mid(body.shoulders.left, body.shoulders.right);
+  const belowShoulders = (point: Vec) => {
+    const rel = sub(point, centreTop);
+    const depth = dot(rel, body.down) + shoulderWidth * 0.12;
+    return depth >= shoulderLine(Math.abs(dot(rel, across)));
+  };
+  const inQuad = (point: Vec) => {
     let sign = 0;
     for (let i = 0; i < corners.length; i += 1) {
       const a = corners[i];
@@ -672,6 +705,7 @@ function bodyTorsoZone(body: Body) {
     }
     return true;
   };
+  const contains = (point: Vec) => inQuad(point) && belowShoulders(point);
   return { top, bottom, halfWidth: (topHalf + bottomHalf) / 2, contains };
 }
 
@@ -1789,7 +1823,13 @@ function seamTop(sleeve: Uint8Array, torso: Uint8Array | null, w: number): Vec |
 }
 
 // The person photo wearing the garment photo's garment
-export function tryOnGarment(person: PhotoParse, garment: PhotoParse): { image: RGBAImage; report: TryOnReport } {
+/** The person photo wearing the garment. With fit (the default) the garment is fitted across the body (widened to
+ * cover it, a skirt's flare drawn in to how it hangs); without, it keeps its own shape, only placed and sized. */
+export function tryOnGarment(
+  person: PhotoParse,
+  garment: PhotoParse,
+  { fit = true }: { fit?: boolean } = {},
+): { image: RGBAImage; report: TryOnReport } {
   const P = toLinearImage(person.image);
   const G = toLinearImage(garment.image);
   const w = P.width;
@@ -2105,7 +2145,145 @@ export function tryOnGarment(person: PhotoParse, garment: PhotoParse): { image: 
       (gPart.family === "dress" || gPart.family === "jumpsuit") && torsoFamily === gPart.family && torsoTransform
         ? torsoTransform
         : overlayTransform(kind, gShapes.get(kind)!, gBody, body, scaleLower);
-    return placed ? withHemAtSameHeight(placed, gPart.mask) : null;
+    if (!placed) return null;
+    const hemmed = withHemAtSameHeight(placed, gPart.mask);
+    // (A dress's skirt is fitted with its top, as one piece, where it's drawn)
+    return placed === torsoTransform ? hemmed : withBodyFit(hemmed, gPart.mask);
+  };
+  // Fitted across the body, row by row from the armpits down (each side on its own): the dress (or skirt) is
+  // widened where the person's body is wider than it, so none of the bare body painted where their own clothes came
+  // off shows beside it; and below its waist a skirt flared out further than it hangs (a model twirling it) is
+  // drawn in, so its hem is no wider than HEM_BASE + HEM_FLARE of the person's half hip width by the ankles. From
+  // nothing at the top, and smoothly from row to row, so the garment's parts stay joined as they were
+  const withBodyFit = (
+    xf: ReturnType<typeof similarity>,
+    mask: Uint8Array,
+    { skirtMask = mask, fromArmpits = false }: { skirtMask?: Uint8Array; fromArmpits?: boolean } = {},
+  ) => {
+    if (!fit || !body.hips) return xf;
+    const down = body.down;
+    // (Across: square to down, so moving across never moves a point up or down)
+    const across = { x: down.y, y: -down.x };
+    const sMid = mid(body.shoulders.left, body.shoulders.right);
+    const hMid = mid(body.hips.left, body.hips.right);
+    const sLevel = dot(sMid, down);
+    const hipLevelAt = dot(hMid, down);
+    const centreAt = (level: number) => {
+      const k = Math.max(0, Math.min(1, (level - sLevel) / Math.max(1, hipLevelAt - sLevel)));
+      return dot(add(sMid, scaleVec(sub(hMid, sMid), k)), across);
+    };
+    const hipHalf = pWaistSpan / 2;
+    const stepPx = Math.max(1, Math.round(Math.sqrt((gw * gh) / 60000)));
+    // Where the skirt starts (its waist) and where the fit starts (the armpits, for a whole dress)
+    let skirtTop = Infinity;
+    for (let gy = 0; gy < gh; gy += stepPx) {
+      for (let gx = 0; gx < gw; gx += stepPx) {
+        if (skirtMask[gy * gw + gx]) skirtTop = Math.min(skirtTop, dot(xf.forward({ x: gx, y: gy }), down));
+      }
+    }
+    if (!Number.isFinite(skirtTop)) return xf;
+    const start = fromArmpits ? Math.min(skirtTop, sLevel + sw * FIT_FROM_ARMPITS) : skirtTop;
+    const legLength = personAnkleLevel !== null && personAnkleLevel - hipLevelAt > sw * 0.5 ? personAnkleLevel - hipLevelAt : sw * 2.2;
+    const band = Math.max(2, sw * 0.04);
+    const bands = Math.ceil((h * 2) / band);
+    const bandOf = (level: number) => Math.min(bands - 1, Math.floor((level - start) / band));
+    // How far out the placed garment reaches each side, band by band
+    const reach = [new Float32Array(bands), new Float32Array(bands)];
+    for (let gy = 0; gy < gh; gy += stepPx) {
+      for (let gx = 0; gx < gw; gx += stepPx) {
+        if (!mask[gy * gw + gx]) continue;
+        const q = xf.forward({ x: gx, y: gy });
+        const level = dot(q, down);
+        if (level < start) continue;
+        const a = dot(q, across) - centreAt(level);
+        const side = a < 0 ? 0 : 1;
+        const b = bandOf(level);
+        reach[side][b] = Math.max(reach[side][b], Math.abs(a));
+      }
+    }
+    // ... and how far out the person's body is (where bare body is painted: the torso, not the arms, not the
+    // background)
+    const need = [new Float32Array(bands), new Float32Array(bands)];
+    for (let p = 0; p < n; p += 1) {
+      if (!zones.inTorso[p] || zones.area[p] === 1 || zones.area[p] === 2) continue;
+      const hc = person.human[p];
+      if (hc === HUMAN_BACKGROUND || hc === HUMAN_HAIR || hc === HUMAN_FACE_SKIN) continue;
+      const x = p % w;
+      const point = { x, y: (p - x) / w };
+      const level = dot(point, down);
+      if (level < start) continue;
+      const a = dot(point, across) - centreAt(level);
+      const side = a < 0 ? 0 : 1;
+      const b = bandOf(level);
+      need[side][b] = Math.max(need[side][b], Math.abs(a) * FIT_COVER);
+    }
+    // The widest a skirt may hang, below its waist (as wide as it is there, where it's joined to the top, widening
+    // to cover the hips by the hips and by HEM_FLARE more by the ankles)
+    const skirtBand = Math.max(0, bandOf(skirtTop));
+    const hipBand = Math.max(skirtBand + 1, bandOf(hipLevelAt));
+    const scale = [new Float32Array(bands).fill(1), new Float32Array(bands).fill(1)];
+    for (let side = 0; side < 2; side += 1) {
+      const r = reach[side];
+      const atWaist = Math.max(r[skirtBand] || hipHalf * 0.8, 1);
+      const atHips = Math.max(atWaist, hipHalf * HEM_BASE, need[side][hipBand]);
+      let least = Infinity;
+      for (let b = 0; b < bands; b += 1) {
+        if (r[b] <= 0) {
+          scale[side][b] = b > 0 ? scale[side][b - 1] : 1;
+          continue;
+        }
+        let target = Math.max(r[b], need[side][b]);
+        if (b >= skirtBand) {
+          const t = (b - skirtBand + 0.5) * band;
+          const toHips = (hipBand - skirtBand) * band;
+          const allowed = t <= toHips
+            ? atWaist + (atHips - atWaist) * (t / toHips)
+            : atHips + hipHalf * HEM_FLARE * Math.min(1.2, (t - toHips) / legLength);
+          // (Drawn in no less further down, so the hem's outline stays smooth)
+          least = Math.min(least, Math.max(need[side][b], allowed) / r[b]);
+          target = Math.min(target, r[b] * Math.max(least, need[side][b] / r[b]));
+        }
+        scale[side][b] = target / r[b];
+      }
+      // Smoothed from band to band, and from nothing at the top
+      const smooth = new Float32Array(bands);
+      for (let b = 0; b < bands; b += 1) {
+        let sum = 0;
+        let count = 0;
+        for (let k = Math.max(0, b - FIT_SMOOTH); k <= Math.min(bands - 1, b + FIT_SMOOTH); k += 1) {
+          sum += scale[side][k];
+          count += 1;
+        }
+        const ramp = Math.min(1, (b + 0.5) / FIT_RAMP);
+        smooth[b] = 1 + (sum / count - 1) * ramp;
+      }
+      scale[side] = smooth;
+    }
+    if (scale.every((s) => s.every((v) => Math.abs(v - 1) < 0.01))) return xf;
+    report.notes.push(
+      `body fit: x${Math.min(...scale[0]).toFixed(2)}-${Math.max(...scale[0]).toFixed(2)} / x${Math.min(...scale[1]).toFixed(2)}-${Math.max(...scale[1]).toFixed(2)}`,
+    );
+    const scaleAt = (level: number, side: number) => {
+      const f = (level - start) / band - 0.5;
+      if (f <= -0.5) return 1;
+      const b0 = Math.max(0, Math.min(bands - 1, Math.floor(f)));
+      const b1 = Math.min(bands - 1, b0 + 1);
+      const k = Math.max(0, Math.min(1, f - b0));
+      return scale[side][b0] * (1 - k) + scale[side][b1] * k;
+    };
+    return {
+      forward: (p: Vec) => {
+        const q = xf.forward(p);
+        const level = dot(q, down);
+        const a = dot(q, across) - centreAt(level);
+        return add(q, scaleVec(across, a * (scaleAt(level, a < 0 ? 0 : 1) - 1)));
+      },
+      inverse: (p: Vec) => {
+        const level = dot(p, down);
+        const a = dot(p, across) - centreAt(level);
+        return xf.inverse(add(p, scaleVec(across, a * (1 / scaleAt(level, a < 0 ? 0 : 1) - 1))));
+      },
+    };
   };
   // When the garment photo shows it worn, a skirt's or pants' length follows the legs, not the shoulders: the
   // hem is stretched (or shrunk) down the body so it falls the same fraction of the way from hips to ankles on
@@ -2225,8 +2403,28 @@ export function tryOnGarment(person: PhotoParse, garment: PhotoParse): { image: 
     for (let p = 0; p < n; p += 1) if (test(p)) for (let c = 0; c < 3; c += 1) out[p * 3 + c] = P.rgb[p * 3 + c];
   };
   draw("legs", lowerTransform("legs"));
-  draw("skirt", lowerTransform("skirt"));
-  draw("torso", torsoTransform);
+  // A dress (or jumpsuit) is one piece of fabric: its top and skirt are drawn together, placed as one (the skirt's
+  // placement is the top's down to the hips), so no seam opens where the two halves meet at the waist
+  const gTop = gParts.find((p) => p.kind === "torso");
+  const gSkirt = gParts.find((p) => p.kind === "skirt");
+  const wholeDress = gTop && gSkirt && gTop.family === "dress" && gSkirt.family === "dress" && torsoTransform;
+  const dressHemmed = wholeDress ? lowerTransform("skirt") : null;
+  if (wholeDress && dressHemmed) {
+    const mask = new Uint8Array(gw * gh);
+    const soft = new Float32Array(gw * gh);
+    const topSoft = softMasks.get("torso")!;
+    const skirtSoft = softMasks.get("skirt")!;
+    for (let p = 0; p < gw * gh; p += 1) {
+      mask[p] = gTop.mask[p] | gSkirt.mask[p];
+      soft[p] = Math.max(topSoft[p], skirtSoft[p]);
+    }
+    const dressTransform = withBodyFit(dressHemmed, mask, { skirtMask: gSkirt.mask, fromArmpits: true });
+    report.placed.push("torso", "skirt");
+    drawPlaced(out, w, h, albedoImage, mask, soft, dressTransform, garmentShade, coverage);
+  } else {
+    draw("skirt", lowerTransform("skirt"));
+    draw("torso", torsoTransform);
+  }
   draw("drape", gParts.some((p) => p.kind === "drape") ? torsoTransform ?? overlayTransform("drape", gShapes.get("drape")!, gBody, body, scaleUpper) : null);
   // The person's own arms stay as they are: their visible skin goes back over the garment (the arms, and any
   // skin beside the torso above the hips, where an arm thicker than its estimate still is). Only the
