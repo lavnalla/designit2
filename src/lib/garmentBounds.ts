@@ -524,6 +524,8 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
  * neck pixels from its top edge down, while they stay neck; null unless they form a band across the centre. */
 /** Deepest an open back neck's middle sits below the garment's top, as a share of the garment's height */
 const MAX_BACK_NECK_DIP = 0.14;
+/** ... and as a share of the neck region's own height */
+const MAX_BACK_NECK_DIP_IN_COLLAR = 0.3;
 type OpenBackNeck = { pixels: number[]; columns: { x: number; bottom: number }[]; bodyTop: number; bodyBottom: number };
 function findOpenBackNeck(mask: GarmentMask, bounds: readonly GarmentPartBounds[]): OpenBackNeck | null {
   const body = bounds.find(({ part }) => part === "body");
@@ -532,12 +534,19 @@ function findOpenBackNeck(mask: GarmentMask, bounds: readonly GarmentPartBounds[
   const garmentTop = Math.min(...bounds.map((b) => b.minY));
   const bottom = body.maxY;
   const maxDepth = garmentTop + (bottom - garmentTop) * 0.3;
-  const centre = (body.minX + body.maxX) / 2;
+  // (The middle of the neck region, when there is one: a long skirt flared to one side, twirled, isn't the middle)
+  const collar = bounds.find(({ part }) => part === "neck");
+  const centre = collar ? (collar.minX + collar.maxX) / 2 : (body.minX + body.maxX) / 2;
   // A back neck sits about level with the shoulders, at the base of the neck. A neckline whose middle dips well
   // below them (a square or scoop neck showing skin above it) is the front neck, with no back in view
   let centreTop = garmentTop;
   while (centreTop <= bottom && data[(centreTop * width + Math.round(centre)) * 4 + 3] < MIN_ALPHA) centreTop++;
-  if (centreTop - garmentTop > (bottom - garmentTop) * MAX_BACK_NECK_DIP) return null;
+  const dip = centreTop - garmentTop;
+  if (dip > (bottom - garmentTop) * MAX_BACK_NECK_DIP) return null;
+  // ... and so is one whose middle dips through much of the neck region itself (a halter's or a V neck's straps
+  // running up either side of an open front), however long the garment below it: a back neck runs straight across
+  // the middle, at the top
+  if (collar && dip > collar.height * MAX_BACK_NECK_DIP_IN_COLLAR) return null;
   const columns: { x: number; bottom: number; pixels: number[] }[] = [];
   let centreCovered = false;
   for (let x = body.minX; x <= body.maxX; x++) {
