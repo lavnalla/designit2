@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasPerson, headMask, headOnGarment, replaceModelHead } from "../src/lib/faceOnDress.ts";
+import { hasBody, hasPerson, headMask, headOnGarment, headOnHeadlessModel, replaceModelHead } from "../src/lib/faceOnDress.ts";
 
 // A 100 x 100 photo of a person: hair rows 5-14, face rows 15-34 (x 40-59), neck skin rows 35-44 (x 45-54),
 // shoulders at row 45, clothes from row 45 down (x 20-79), skin of the arms beside them; the rest background
@@ -111,4 +111,21 @@ test("a cut-out in the garment's torso shows the wearer's skin; the air beside i
   const above = out.height - 100;
   assertSkin(out, 50, above + 55);
   assert.deepEqual(colour(out, 5, above + 80), [255, 255, 255]);
+});
+
+test("a model with their face cropped off gets the wearer's head on their shoulders, the photo made taller for it", () => {
+  const model = person({ clothes: [200, 0, 0] }), user = person({ face: [150, 100, 75], hair: [10, 10, 10] });
+  // The model's head cropped off: their photo starts at their neck (rows 0-24 of it gone)
+  const crop = 25, height = 100 - crop;
+  const cut = { width: 100, height, data: model.image.data.slice(crop * 400) };
+  const parse = { width: 100, height, human: model.parse.human.slice(crop * 100), pose: [] };
+  parse.pose[11] = { x: 0.3, y: (45 - crop) / height }; parse.pose[12] = { x: 0.7, y: (45 - crop) / height };
+  for (let i = 0; i < parse.human.length; i++) if (parse.human[i] === 3 || parse.human[i] === 1) parse.human[i] = 0;
+  assert.ok(!hasPerson(parse) && hasBody(parse));
+  const out = headOnHeadlessModel(cut, parse, user.image, user.parse);
+  const pad = out.height - height;
+  assert.ok(pad > 0);
+  // The garment where it was, moved down by the room added; the wearer's face above it
+  assert.deepEqual(colour(out, 50, pad + 40), [200, 0, 0]);
+  assert.deepEqual(colour(out, 50, pad + (25 - crop)), [150, 100, 75]);
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { hasPerson, headOnGarment, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
+import { hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 
 const imageTypes = "image/png,image/jpeg,image/webp";
@@ -89,6 +89,10 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
           if (hasPerson(shop.parse)) {
             setStatus("Putting your face on the model…");
             result = replaceModelHead(shop.image, shop.parse, user.image, user.parse);
+          } else if (hasBody(shop.parse)) {
+            // (A model with their face cropped off: the head on their shoulders)
+            setStatus("Putting your head on the model…");
+            result = headOnHeadlessModel(shop.image, shop.parse, user.image, user.parse);
           }
         }
         // No one wearing it: the head above the garment
