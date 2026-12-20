@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 
 const imageTypes = "image/png,image/jpeg,image/webp";
+/** Where you're moved to at first, across (toward the picture's right) and down (less than 0: up), as shares of
+ * your shoulders' span: chosen by eye as sitting best */
+const DEFAULT_NUDGE = { x: 0, y: -0.09 };
 /** The garment's cut-out is worked on at most this size (its longer side) */
 const GARMENT_MAX_SIDE = 1024;
 
@@ -15,6 +18,18 @@ function loadImage(src: string) {
     image.onerror = () => reject(new Error("The image couldn't be loaded."));
     image.src = src;
   });
+}
+
+/** Photos' parses, by their address: worked out once (the garment's size changed, they're used again) */
+const parses = new Map<string, Promise<{ image: Img; parse: Parse }>>();
+function parsedPhoto(src: string) {
+  let parsed = parses.get(src);
+  if (!parsed) {
+    parsed = loadImage(src).then(parseOf);
+    parses.set(src, parsed);
+    parsed.catch(() => parses.delete(src));
+  }
+  return parsed;
 }
 
 /** A photo's person parse, at its parse's size: its pixels and the parse */
@@ -65,6 +80,17 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // (The photos' names, shown on their buttons; and a garment photo chosen, its garment not found yet)
+  const [personName, setPersonName] = useState<string | null>(null);
+  const [garmentName, setGarmentName] = useState<string | null>(null);
+  const [garmentPending, setGarmentPending] = useState(false);
+  const busy = Boolean(status) || garmentPending;
+  // (Its garment found: no longer waiting for it)
+  useEffect(() => { setGarmentPending(false); }, [garmentSrc]);
+  // (The garment's size on them, with no model in its photo: 1 as measured from its shoulders)
+  const [garmentSize, setGarmentSize] = useState(1);
+  // (You moved from where you're put, across and down: shares of your shoulders' span)
+  const [nudge, setNudge] = useState(DEFAULT_NUDGE);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => () => { if (personSrc) URL.revokeObjectURL(personSrc); }, [personSrc]);
@@ -77,22 +103,22 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
     setStatus("Finding your face…");
     void (async () => {
       try {
-        const user = await parseOf(await loadImage(personSrc));
+        const user = await parsedPhoto(personSrc);
         if (cancelled) return;
         if (!hasPerson(user.parse)) throw new Error("Your face couldn't be found in your photo. Try a clear, front-facing photo.");
         let result: Img | null = null;
         // A model in the garment's photo: their head replaced
         if (photoSrc) {
           setStatus("Looking for a model in the garment's photo…");
-          const shop = await parseOf(await loadImage(photoSrc));
+          const shop = await parsedPhoto(photoSrc);
           if (cancelled) return;
           if (hasPerson(shop.parse)) {
             setStatus("Putting your face on the model…");
-            result = replaceModelHead(shop.image, shop.parse, user.image, user.parse);
+            result = replaceModelHead(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
           } else if (hasBody(shop.parse)) {
             // (A model with their face cropped off: the head on their shoulders)
             setStatus("Putting your head on the model…");
-            result = headOnHeadlessModel(shop.image, shop.parse, user.image, user.parse);
+            result = headOnHeadlessModel(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
           }
         }
         // No one wearing it: the head above the garment
@@ -101,7 +127,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
           const mask = maskSrc ? await loadImage(maskSrc).catch(() => null) : null;
           const garment = pixelsOf(await loadImage(garmentSrc), mask);
           if (cancelled) return;
-          result = garment && headOnGarment(garment, user.image, user.parse);
+          result = garment && headOnGarment(garment, user.image, user.parse, garmentSize, nudge);
         }
         if (cancelled) return;
         if (!result) throw new Error("The garment's neckline couldn't be found.");
@@ -120,15 +146,14 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
       }
     })();
     return () => { cancelled = true; };
-  }, [personSrc, garmentSrc, maskSrc, photoSrc]);
+  }, [personSrc, garmentSrc, maskSrc, photoSrc, garmentSize, nudge]);
 
-  const choosePerson = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const choosePerson = (file: File) => {
     if (!imageTypes.split(",").includes(file.type)) {
       setError("Choose a PNG, JPEG or WebP photo.");
       return;
     }
+    setPersonName(file.name);
     setPersonSrc(URL.createObjectURL(file));
   };
 
@@ -143,33 +168,64 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
 
   return (
     // (The controls on the left, the preview beside them, on wide screens)
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:items-start">
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:items-start" style={busy ? { cursor: "wait" } : undefined} aria-busy={busy}>
     <div className="grid gap-4">
-      {onGarmentFile && <label className="block">
-        <span className="font-semibold">Garment photo</span>{" "}
-        <span className="text-sm text-slate-600">(a model wearing it, or the garment on its own)</span>
-        <input type="file" accept={imageTypes} className="mt-2 block" onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) onGarmentFile(file);
-        }} />
-      </label>}
-      <label className="block">
-        <span className="font-semibold">Your photo</span>{" "}
-        <span className="text-sm text-slate-600">(your face and neck are used; it stays on this device)</span>
-        <input type="file" accept={imageTypes} onChange={choosePerson} className="mt-2 block" />
-      </label>
+      <PhotoButton title="Your photo" hint="your face and neck are used; it stays on this device" chosen={personName} onFile={(file) => choosePerson(file)} />
+      {onGarmentFile && <PhotoButton title="Garment photo" hint="a model wearing it, or the garment on its own" chosen={garmentName} onFile={(file) => {
+        setGarmentName(file.name);
+        setGarmentPending(true);
+        onGarmentFile(file);
+      }} />}
       {extraction}
       {!garmentSrc && <p className="text-sm text-slate-600">Load a garment photo and pick the garment.</p>}
     </div>
     <section aria-label="Image preview" className="grid gap-3 lg:sticky lg:top-4">
-      {status && <p role="status">{status}</p>}
+      {busy && <p role="status" className="flex items-center gap-2 font-semibold">
+        <span aria-hidden className="inline-block animate-spin text-2xl" style={{ animationDuration: "2s" }}>⌛</span>
+        {status ?? "Finding the garment in its photo…"}
+      </p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
-      {!done && !status && <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[#c9973b]/50 p-6 text-center text-sm text-slate-600">Your try-on shows here.</div>}
+      {!done && !busy && <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[#c9973b]/50 p-6 text-center text-sm text-slate-600">Your try-on shows here.</div>}
       <canvas ref={canvasRef} aria-label="You wearing the garment" hidden={!done}
         style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: 8, background: "#fff" }} />
+      {personSrc && garmentSrc && <div className="grid gap-2 text-sm sm:grid-cols-2">
+        <label className="grid gap-1">
+          <span>Move me: picture&rsquo;s left ← → right</span>
+          <input type="range" min={-0.3} max={0.3} step={0.01} value={nudge.x} onChange={(event) => setNudge({ ...nudge, x: Number(event.target.value) })} />
+        </label>
+        <label className="grid gap-1">
+          <span>Move me: up ← → down</span>
+          <input type="range" min={-0.3} max={0.3} step={0.01} value={nudge.y} onChange={(event) => setNudge({ ...nudge, y: Number(event.target.value) })} />
+        </label>
+      </div>}
+      {personSrc && garmentSrc && <label className="grid gap-1 text-sm">
+        <span>Garment size: {Math.round(garmentSize * 100)}% <span className="text-slate-600">(smaller makes you bigger)</span></span>
+        <input type="range" min={0.7} max={1.3} step={0.05} value={garmentSize} onChange={(event) => setGarmentSize(Number(event.target.value))} />
+      </label>}
       {done && <button type="button" onClick={download} className="w-fit rounded-xl bg-[#0f1a3a] px-4 py-2 text-sm font-semibold text-[#f3d98b]">Download</button>}
     </section>
+    </div>
+  );
+}
+
+/** A photo picker: a plain button saying what to choose, and the name of the photo chosen */
+function PhotoButton({ title, hint, chosen, onFile }: { title: string; hint: string; chosen: string | null; onFile: (file: File) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="grid gap-2">
+      <div><span className="font-semibold">{title}</span> <span className="text-sm text-slate-600">({hint})</span></div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => input.current?.click()}
+          className="rounded-xl bg-[#0f1a3a] px-4 py-2 text-sm font-semibold text-[#f3d98b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8a641f]">
+          {chosen ? `Change ${title.toLowerCase()}` : `Choose ${title.toLowerCase()}`}
+        </button>
+        <span className="text-sm text-slate-700">{chosen ?? "None chosen yet"}</span>
+      </div>
+      <input ref={input} type="file" accept={imageTypes} hidden aria-label={title} onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (file) onFile(file);
+      }} />
     </div>
   );
 }

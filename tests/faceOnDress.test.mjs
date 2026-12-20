@@ -129,3 +129,16 @@ test("a model with their face cropped off gets the wearer's head on their should
   assert.deepEqual(colour(out, 50, pad + 40), [200, 0, 0]);
   assert.deepEqual(colour(out, 50, pad + (25 - crop)), [150, 100, 75]);
 });
+
+test("with the wearer's body in their photo, all of them goes under a garment on its own: arms bare, their bottoms kept", () => {
+  const user = person({ face: [140, 90, 60], clothes: [0, 0, 120] });
+  user.parse.pose[23] = { x: 0.4, y: 0.75 }; user.parse.pose[24] = { x: 0.6, y: 0.75 };
+  // A sleeveless blue top, 100 x 50, its shoulders the full width
+  const garment = { width: 100, height: 50, data: new Uint8ClampedArray(100 * 50 * 4) };
+  for (let y = 0; y < 50; y++) for (let x = 0; x < 100; x++) garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
+  const out = headOnGarment(garment, user.image, user.parse);
+  const find = (rgb) => { for (let i = 0; i < out.width * out.height; i++) if (colour(out, i % out.width, Math.floor(i / out.width)).join() === rgb.join()) return Math.floor(i / out.width); return -1; };
+  // Taller than the garment and its head: their legs below it, in their own trousers; their face above
+  assert.ok(find([0, 0, 120]) > 0, "their own bottoms");
+  assert.ok(find([140, 90, 60]) >= 0, "their skin");
+});
