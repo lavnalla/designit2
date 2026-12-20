@@ -6,6 +6,7 @@
 // Model input:  "pixel_values", float32 [1, 3, 512, 512], ImageNet-normalized
 // Model output: "logits", float32 [1, 47, 128, 128] (47 fashion classes)
 
+import { withHangingSleeves } from "./hangingSleeves";
 import type { GarmentPart } from "../components/GarmentPartPainter";
 
 const MODEL_URL = "/models/garment-segformer/model.onnx";
@@ -38,6 +39,42 @@ function classifyLabelId(id: number): GarmentPart | null {
   if (NECK_CLASS_IDS.has(id)) return "neck";
   if (SHOULDER_CLASS_IDS.has(id)) return "shoulders";
   return null;
+}
+
+const PART_ORDER: Array<GarmentPart | null> = [null, "arm", "body", "neck", "shoulders"];
+const PART_INDEX: Record<GarmentPart | "none", number> = { none: 0, arm: 1, body: 2, neck: 3, shoulders: 4 };
+
+/** A cut-out garment's sleeves with what the model left unmarked next to them (the lower part of a sheer lace
+ * sleeve, the skin under it taken for an arm, not a garment) taken into them. Only a cut-out
+ * (a see-through background): in a photo, what's unmarked is mostly the background. */
+function withUnmarkedFilled(parts: Int32Array, img: HTMLImageElement, w: number, h: number): Int32Array {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return parts;
+  ctx.drawImage(img, 0, 0, w, h);
+  const alpha = ctx.getImageData(0, 0, w, h).data;
+  let clear = 0;
+  for (let p = 0; p < w * h; p++) if (alpha[p * 4 + 3] < 128) clear += 1;
+  if (clear < w * h * 0.05) return parts;
+  const out = Int32Array.from(parts);
+  let frontier: number[] = [];
+  // (Only the sleeves spread: what's unmarked by the skirt is the wearer's legs, not the garment)
+  for (let p = 0; p < w * h; p++) if (out[p] === PART_INDEX.arm) frontier.push(p);
+  while (frontier.length) {
+    const next: number[] = [];
+    for (const p of frontier) {
+      const x = p % w;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+        if (q < 0 || q >= w * h || out[q] || alpha[q * 4 + 3] < 128) continue;
+        out[q] = out[p];
+        next.push(q);
+      }
+    }
+    frontier = next;
+  }
+  return out;
 }
 
 export type GarmentSegmentResult = {
@@ -297,9 +334,13 @@ export async function detectGarmentParts(imageDataUrl: string): Promise<GarmentS
   if (!smallCtx) throw new Error("Could not create canvas context");
   const smallImageData = smallCtx.createImageData(outW, outH);
   const detectedParts = new Set<GarmentPart>();
+  // (A drape or cape sleeve the model marked as body, hanging beside it, marked as a sleeve)
+  const parts = withHangingSleeves(
+    withUnmarkedFilled(classMap.map((id) => PART_INDEX[classifyLabelId(id) ?? "none"]), img, outW, outH), outW, outH,
+  );
 
   for (let p = 0; p < plane; p++) {
-    const part = classifyLabelId(classMap[p]);
+    const part = PART_ORDER[parts[p]];
     const idx = p * 4;
     if (part) {
       detectedParts.add(part);

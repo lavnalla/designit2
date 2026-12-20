@@ -20,11 +20,23 @@ type SleevePath = {
 
 type SleeveFit = SleevePath & {
   followsWrist: boolean;
+  /** Laid along the arm, the sleeve reaches at least halfway down the forearm: the wearer's forearm is under it,
+   * never drawn over it */
+  coversForearm: boolean;
+  /** Much longer than the arm and hanging down (a saree's pallu, a cape's drape, marked as an arm part): it hangs
+   * over the arm as it is, the garment's side stretched out over the arm, not bent along it */
+  hangs: boolean;
   overlapsTorso: boolean;
   crossesTorso: boolean;
 };
 
 const MAX_LONG_SLEEVE_STRETCH = 1.4;
+/** A sleeve this many times as long as the arm (shoulder to wrist), or more, hangs */
+const HANGING_PER_ARM = 1.4;
+/** and points down, at most this far (radians) off straight down */
+const HANGING_MOST_SLANT = Math.PI / 5;
+/** A long sleeve's average width is at most this share of its length */
+const LONG_SLEEVE_MOST_WIDTH = 0.45;
 const MIN_TRIANGLE_AREA_RATIO = 0.15;
 
 function sleeveLength({ shoulder, cuff }: GarmentSleeve) {
@@ -53,7 +65,14 @@ function getSleeveFit(
     : upperAngle;
 
   // Measure the sleeve against the garment's shoulders so a short sleeve on a bent arm stays short.
-  const followsWrist = wrist !== null && shoulderSpan >= 1 && originalLength >= shoulderSpan;
+  // (Not a cape or flutter sleeve, long only from its shoulder to its lowest corner: much wider than a long
+  // sleeve's tube, it keeps its own shape)
+  const tube = sleeve.width === undefined || sleeve.width < originalLength * LONG_SLEEVE_MOST_WIDTH;
+  const originalAngle = Math.atan2(cuff.y - shoulder.y, cuff.x - shoulder.x);
+  // (The arm's length, its forearm taken as long as its upper arm when it isn't seen)
+  const armLength = upperLength + (forearmLength || upperLength);
+  const hangs = originalLength >= armLength * HANGING_PER_ARM && Math.abs(originalAngle - Math.PI / 2) <= HANGING_MOST_SLANT;
+  const followsWrist = !hangs && wrist !== null && shoulderSpan >= 1 && originalLength >= shoulderSpan && tube;
   const inward = side === "left" ? 1 : -1;
   const towardTorso = wrist && (wrist.x - shoulder.x) * inward;
   const overlapsTorso = followsWrist && towardTorso !== null && towardTorso >= -shoulderSpan * 0.1;
@@ -61,15 +80,18 @@ function getSleeveFit(
     towardTorso > shoulderSpan * 0.25 && (wrist.x - elbow.x) * inward > shoulderSpan * 0.2;
   const maxLength = followsWrist ? originalLength * MAX_LONG_SLEEVE_STRETCH : originalLength;
   const length = wrist ? Math.min(maxLength, upperLength + forearmLength) : originalLength;
+  const coversForearm = elbow !== null && wrist !== null && maxLength >= upperLength + forearmLength * 0.5;
   return {
     shoulder,
-    originalAngle: Math.atan2(cuff.y - shoulder.y, cuff.x - shoulder.x),
+    originalAngle,
     originalLength,
     upperAngle,
     upperLength,
     forearmAngle,
     length,
     followsWrist,
+    coversForearm: coversForearm || hangs,
+    hangs,
     overlapsTorso,
     crossesTorso,
   };

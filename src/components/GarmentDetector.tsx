@@ -12,19 +12,24 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { findSourceObjects, type SourceObject } from "../lib/sourceObjects";
 import { detectGarmentParts, fashionModelError, preloadFashionModel } from "../lib/garmentSegmenter";
 import { analyseBack, BACK_INSIDE_TINT, BACK_NECK_TINT, type BackAnalysis as Analysis, type BackPoint as Point } from "../lib/garmentBack";
-import { completeGarmentBySymmetry } from "../lib/garmentSymmetry";
+import { findHemOnModel } from "../lib/modelHem";
 
-export type DetectedGarment = { src: string; label: string; maskSrc: string | null };
+// (hemOnBody: where its hem was on the person wearing it in the photo, as a place on the body; see bodyLength)
+// (photoSrc: the photo it was extracted from, a model wearing it or not)
+export type DetectedGarment = { src: string; label: string; maskSrc: string | null; hemOnBody?: number | null; photoSrc?: string | null };
 
 const imageTypes = "image/png,image/jpeg,image/webp";
 const MAX_BYTES = 20 * 1024 * 1024;
 const swatch = (rgb: number[]) => ({ backgroundColor: `rgb(${rgb.join(",")})` });
 
-export default function GarmentDetector({ selectedSrc, onSelect, file = null }: {
+export default function GarmentDetector({ selectedSrc, onSelect, file = null, compact = false }: {
   selectedSrc?: string | null;
   onSelect: (garment: DetectedGarment | null) => void;
   // A garment image chosen somewhere else on the page (a try-on tab's own picker), extracted here like one chosen here
   file?: File | null;
+  // Shown inside a try-on step, under its garment picker: no heading, description or upload button of its own
+  // (the picker uploads), and a smaller preview
+  compact?: boolean;
 }) {
   const sectionRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -40,8 +45,10 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [hideBack, setHideBack] = useState(true);
   const hideBackRef = useRef(hideBack);
+  // (Where the chosen garment's hem is on the person wearing it in the photo)
+  const hemRef = useRef<number | null>(null);
   const send = (a: Analysis, hide: boolean) =>
-    onSelect({ src: a.src, label: a.label, maskSrc: (hide && a.hiddenBackMaskSrc) || a.maskSrc });
+    onSelect({ src: a.src, label: a.label, maskSrc: (hide && a.hiddenBackMaskSrc) || a.maskSrc, hemOnBody: hemRef.current, photoSrc: urlRef.current });
   const [error, setError] = useState<string | null>(null);
 
   // Load the clothing model while the page is idle, so the first extraction is quicker
@@ -71,18 +78,21 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
     const request = ++partsRequestRef.current;
     setChosenId(id);
     setAnalysing(true);
-    let src = original;
+    const src = original;
     setAnalysis(null);
     onSelect(null);
+    hemRef.current = null;
+    // (Found alongside its parts: the person wearing it, if there's one)
+    const hem = urlRef.current ? findHemOnModel(urlRef.current, object.bounds).catch(() => null) : Promise.resolve(null);
     try {
       await new Promise((resolve) => setTimeout(resolve, 50));
       if (request !== partsRequestRef.current) return;
-      // (Parts hidden in the photo, like a shoulder under long hair, filled in from the garment's other side)
-      src = await completeGarmentBySymmetry(original);
-      if (request !== partsRequestRef.current) return;
+      // (The garment as extracted: its shape isn't changed and nothing is filled in)
       const maskSrc = (await detectGarmentParts(src)).maskDataUrl;
       if (request !== partsRequestRef.current) return;
       const result = await analyseBack(src, label, maskSrc, []);
+      if (request !== partsRequestRef.current) return;
+      hemRef.current = await hem;
       if (request !== partsRequestRef.current) return;
       setAnalysis(result);
       send(result, hideBackRef.current);
@@ -90,7 +100,9 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
       if (request !== partsRequestRef.current) return;
       console.warn("Garment part detection failed", reason);
       setAnalysis({ src, label, previewSrc: src, maskSrc: null, hiddenBackMaskSrc: null, frontNeckThrough: [], open: false, backNeck: false, backInside: false, error: "Its parts couldn't be detected; it's used as it is." });
-      onSelect({ src, label, maskSrc: null });
+      hemRef.current = await hem;
+      if (request !== partsRequestRef.current) return;
+      onSelect({ src, label, maskSrc: null, hemOnBody: hemRef.current, photoSrc: urlRef.current });
     } finally {
       if (request === partsRequestRef.current) setAnalysing(false);
     }
@@ -168,21 +180,25 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
     } finally {
       if (request === requestRef.current) setDetecting(false);
     }
-    // (Extraction first, then the parts of the one garment found)
-    if (request === requestRef.current && found.length === 1) void choose(found[0]);
+    // (Extraction first, then the parts of the garment found: of several, the biggest, so the try-on goes on
+    // without a click; another can be chosen)
+    if (request === requestRef.current && found.length) {
+      void choose(found.reduce((biggest, object) => (object.pixelCount > biggest.pixelCount ? object : biggest)));
+    }
   };
 
-  // (After this render, not inside the effect itself; the panel scrolled into view so its choices are seen)
+  // (After this render, not inside the effect itself; the panel scrolled into view so its choices are seen, unless
+  // it's inside a try-on step, where the page stays put so the preview stays in view)
   const detectRef = useRef(detect);
   useEffect(() => { detectRef.current = detect; });
   useEffect(() => {
     if (!file) return;
     const timer = window.setTimeout(() => {
-      sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (!compact) sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       void detectRef.current(file);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [file]);
+  }, [file, compact]);
 
   const status = detecting ? "Extracting the garment…" : analysing ? "Detecting the garment's parts and back…" : fileName ?? "No photo chosen";
   const backSummary = analysis && !analysis.error && (
@@ -192,12 +208,12 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
   );
 
   return (
-    <section ref={sectionRef} aria-labelledby="garment-detector-title" className="mb-6 rounded-2xl border border-[#c9973b]/25 bg-white p-4 shadow-sm sm:p-6">
-      <h2 id="garment-detector-title" className="font-serif text-2xl">Extract a garment from a photo</h2>
-      <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+    <section ref={sectionRef} aria-label="Garment extraction" className={compact ? "mt-2" : "mb-6 rounded-2xl border border-[#c9973b]/25 bg-white p-4 shadow-sm sm:p-6"}>
+      {!compact && <h2 className="font-serif text-2xl">Extract a garment from a photo</h2>}
+      {!compact && <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
         Upload a product shot or an outfit photo. Each garment in it is found and cut out on your device, then its parts are detected, including the back neck and the back part (between the back and front neck) where the photo shows them. Choose one to try it on below.
-      </p>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
+      </p>}
+      <div className={compact ? "flex flex-wrap items-center gap-3" : "mt-4 flex flex-wrap items-center gap-3"}>
         <input
           ref={inputRef}
           type="file"
@@ -210,20 +226,21 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
             if (file) void detect(file);
           }}
         />
-        <button
+        {!compact && <button
           type="button"
           disabled={detecting}
           onClick={() => inputRef.current?.click()}
           className="min-h-11 rounded-full bg-[#0f1a3a] px-5 py-2 text-xs font-bold uppercase tracking-[0.14em] text-[#f3d98b] transition-colors hover:bg-[#24365b] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#a37625] disabled:opacity-60"
         >
           Extract garment
-        </button>
+        </button>}
         <span className="text-sm text-slate-600" role="status" aria-live="polite">{status}</span>
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
       {objects.length > 0 && (
-        <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:items-start">
-          <ul aria-label="Extracted garments" className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className={compact ? "mt-2 flex flex-col gap-3" : "mt-4 flex flex-col gap-4"}>
+          {compact && objects.length > 1 && <p className="text-sm text-slate-600">Choose the garment to try on:</p>}
+          <ul aria-label="Extracted garments" className={compact ? "grid grid-cols-4 gap-2" : "grid grid-cols-3 gap-3 sm:grid-cols-4"}>
             {objects.map((object) => {
               const selected = Boolean(selectedSrc) && chosenId === object.id;
               return (
@@ -239,7 +256,7 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
                     className={`flex w-full flex-col items-center gap-2 rounded-xl border p-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8a641f] disabled:cursor-wait ${selected ? "border-[#0f1a3a] bg-[#faf6ec] ring-2 ring-[#c9973b]" : "border-slate-200 hover:bg-[#faf6ec]"}`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element -- in-memory data URL cut-out */}
-                    <img src={object.imageDataUrl} alt="" className="h-24 w-full object-contain" />
+                    <img src={object.imageDataUrl} alt="" className={compact ? "h-16 w-full object-contain" : "h-24 w-full object-contain"} />
                     <span>{object.label || "Item"}{selected ? " · selected" : ""}</span>
                   </button>
                 </li>
@@ -247,11 +264,11 @@ export default function GarmentDetector({ selectedSrc, onSelect, file = null }: 
             })}
           </ul>
           {analysis && (
-            <figure className="w-full rounded-xl border border-slate-200 p-3 lg:w-96">
+            <figure className="w-full max-w-md rounded-xl border border-slate-200 p-3">
               {/* eslint-disable-next-line @next/next/no-img-element -- in-memory data URL preview */}
               <img src={analysis.previewSrc} alt="The chosen garment with its back neck and back part highlighted"
                 onClick={addFrontNeckPoint}
-                className={`mx-auto h-80 w-full object-contain sm:h-96 ${analysis.open ? "cursor-crosshair" : ""}`} />
+                className={`mx-auto w-full object-contain ${compact ? "h-56" : "h-80 sm:h-96"} ${analysis.open ? "cursor-crosshair" : ""}`} />
               <figcaption className="mt-2 text-xs leading-5 text-slate-700">
                 {(analysis.backNeck || analysis.backInside) && (
                   <span className="mb-1 flex flex-wrap gap-3">

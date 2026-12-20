@@ -14,6 +14,7 @@
 // Things on a plain background are found at once, with no model; in a photo the texture's answer comes at once
 // too, while the models (loaded the first time they're needed) check for a person and their clothing.
 
+import { fillFromAround } from "./fillFromAround";
 import { lowMemoryDevice, parseFashionClasses, preloadFashionModel } from "./garmentSegmenter";
 import { parsePersonPhoto, releasePersonParser, skinSharesOf } from "./photoTryOnParsing";
 import { samShapes } from "./samSegmenter";
@@ -76,6 +77,21 @@ const FACE_SEEN = 0.5;
 const GARMENT_MERGE = 0.4;
 // The smallest object kept (fraction of the picture)
 const MIN_OBJECT = 0.002;
+// A thing on a plain background that's a photo of its own (a screenshot of a shop's page: the product photo on
+// the white page, with the status bar and address bar): at least INSET_MIN of the picture, filling at least
+// INSET_FILL of the box round it (a garment on white about two thirds of it). It's looked at as a photo on its
+// own, unless what's found in it is about all of it (INSET_WHOLE: a square scarf, a framed print)
+const INSET_MIN = 0.15;
+const INSET_FILL = 0.92;
+const INSET_WHOLE = 0.85;
+// Where something crossed in front of a dress or skirt in the photo (the wearer's arm, a hand), the garment has a
+// narrow gap across it: one no wider than this (a share of the picture's longer side), and not in the middle of
+// the garment (more than GAP_OFF_MIDDLE of its width from its middle: a halter's or a V neck's opening is in the
+// middle), is filled in, with the fabric's colour from either side of it
+const GAP_FILL = 0.05;
+const GAP_OFF_MIDDLE = 0.2;
+// Dresses and skirts (the clothing model's classes)
+const GAP_FILL_CLASSES = new Set([9, 11]);
 // A photo with no person whose texture's answer has an object at least this big (fraction of the picture) is
 // checked with the clothing model: a garment on its own (a blouse on a hanger). The object is that garment if
 // at least GARMENT_MATCH of each is the other (not a necklace on a display bust the model calls a top) ...
@@ -307,6 +323,32 @@ function objectsOnPlainBackground(background: Uint8Array, w: number, h: number):
   for (let k = 1; k <= count; k += 1) masks.push(new Uint8Array(n));
   for (let p = 0; p < n; p += 1) if (thing[p] && labels[p]) masks[labels[p] - 1][p] = 1;
   return masks;
+}
+
+// The box of the largest thing on a plain background, if it's a photo of its own (see INSET_...), else null
+function photoInset(masks: Uint8Array[], w: number, h: number): { x: number; y: number; width: number; height: number } | null {
+  let best: { x: number; y: number; width: number; height: number } | null = null;
+  let bestSize = 0;
+  for (const mask of masks) {
+    const box = { minX: w, minY: h, maxX: -1, maxY: -1 };
+    let size = 0;
+    for (let p = 0; p < w * h; p += 1) {
+      if (!mask[p]) continue;
+      size += 1;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (x < box.minX) box.minX = x;
+      if (x > box.maxX) box.maxX = x;
+      if (y < box.minY) box.minY = y;
+      if (y > box.maxY) box.maxY = y;
+    }
+    if (size <= bestSize) continue;
+    bestSize = size;
+    const width = box.maxX - box.minX + 1;
+    const height = box.maxY - box.minY + 1;
+    best = size >= w * h * INSET_MIN && size >= width * height * INSET_FILL ? { x: box.minX, y: box.minY, width, height } : null;
+  }
+  return best;
 }
 
 // The mask shrunk by r pixels each way (a square)
@@ -696,6 +738,7 @@ function cutOut(
   w: number,
   h: number,
   box: { minX: number; minY: number; maxX: number; maxY: number },
+  fill?: GapFill,
 ): { dataUrl: string; bounds: SourceObject["bounds"] } {
   const scale = img.naturalWidth / w;
   const pad = 1;
@@ -731,6 +774,26 @@ function cutOut(
     ctx.globalCompositeOperation = "destination-in";
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(maskCanvas, 0, 0, out.width, out.height);
+    // (Gaps filled in: the fabric's colour over what crossed in front of it)
+    if (fill) {
+      const fillCanvas = document.createElement("canvas");
+      fillCanvas.width = bw;
+      fillCanvas.height = bh;
+      const fillCtx = fillCanvas.getContext("2d");
+      const fillImage = fillCtx?.createImageData(bw, bh);
+      if (fillCtx && fillImage) {
+        for (let y = 0; y < bh; y += 1) {
+          for (let x = 0; x < bw; x += 1) {
+            const p = (by + y) * w + bx + x;
+            if (!fill.mask[p]) continue;
+            fillImage.data.set(fill.colour.subarray(p * 4, p * 4 + 4), (y * bw + x) * 4);
+          }
+        }
+        fillCtx.putImageData(fillImage, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        ctx.drawImage(fillCanvas, 0, 0, out.width, out.height);
+      }
+    }
   }
   return {
     dataUrl: out.toDataURL("image/png"),
@@ -738,18 +801,102 @@ function cutOut(
   };
 }
 
+// A gap whose pixels are mostly (this share) as close as this to the background's colour shows the background
+const GAP_BACKGROUND_DISTANCE = 40;
+const GAP_BACKGROUND_SHARE = 0.5;
+
+// Gaps filled in a garment: where, and the colour painted there (RGBA, the picture looked at's size)
+type GapFill = { mask: Uint8Array; colour: Uint8ClampedArray };
+
+// Dresses and skirts with what crossed in front of them in the photo (an arm, a hand) filled in (see GAP_FILL): the
+// gap in each row, between two parts of the garment, taken into it, its colour going smoothly from the fabric's
+// on one side to the fabric's on the other
+function withGapsFilled(
+  found: Array<{ mask: Uint8Array; classId: number }>,
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+): Array<{ mask: Uint8Array; classId: number; fill?: GapFill }> {
+  const widest = Math.max(2, Math.round(Math.max(w, h) * GAP_FILL));
+  // (The background, the colour round the picture's edge: a gap showing it, between a sleeve and the body, is
+  // the space there, not something in front of the garment)
+  const edge = [0, 0, 0];
+  let edgeCount = 0;
+  for (let x = 0; x < w; x += 1) {
+    for (const y of [0, h - 1]) {
+      const q = (y * w + x) * 4;
+      for (let c = 0; c < 3; c += 1) edge[c] += data[q + c];
+      edgeCount += 1;
+    }
+  }
+  for (let y = 0; y < h; y += 1) {
+    for (const x of [0, w - 1]) {
+      const q = (y * w + x) * 4;
+      for (let c = 0; c < 3; c += 1) edge[c] += data[q + c];
+      edgeCount += 1;
+    }
+  }
+  for (let c = 0; c < 3; c += 1) edge[c] /= Math.max(1, edgeCount);
+  const isBackground = (q: number) =>
+    Math.hypot(data[q * 4] - edge[0], data[q * 4 + 1] - edge[1], data[q * 4 + 2] - edge[2]) < GAP_BACKGROUND_DISTANCE;
+  const showsBackground = (row: number, from: number, to: number) => {
+    let seen = 0;
+    for (let g = from; g < to; g += 1) if (isBackground(row + g)) seen += 1;
+    return seen > (to - from) * GAP_BACKGROUND_SHARE;
+  };
+  return found.map((garment) => {
+    if (!GAP_FILL_CLASSES.has(garment.classId)) return garment;
+    const { mask } = garment;
+    let minX = w;
+    let maxX = -1;
+    for (let p = 0; p < w * h; p += 1) {
+      if (!mask[p]) continue;
+      const x = p % w;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+    if (maxX < 0) return garment;
+    const middle = (minX + maxX) / 2;
+    const offMiddle = (maxX - minX) * GAP_OFF_MIDDLE;
+    const filled = new Uint8Array(w * h);
+    let any = false;
+    for (let y = 0; y < h; y += 1) {
+      const row = y * w;
+      let lastOn = -1;
+      for (let x = 0; x < w; x += 1) {
+        if (!mask[row + x]) continue;
+        const gap = x - lastOn - 1;
+        if (lastOn >= 0 && gap > 0 && gap <= widest && Math.abs((lastOn + x) / 2 - middle) > offMiddle &&
+          !showsBackground(row, lastOn + 1, x)) {
+          for (let g = lastOn + 1; g < x; g += 1) filled[row + g] = 1;
+          any = true;
+        }
+        lastOn = x;
+      }
+    }
+    if (!any) return garment;
+    const grown = new Uint8Array(mask);
+    for (let p = 0; p < w * h; p += 1) if (filled[p]) grown[p] = 1;
+    // (Coloured in from the garment all round each gap, not blended along the row between its two ends: no
+    // streaks where fingers or strands of hair broke it into short pieces)
+    const colour = new Uint8ClampedArray(data);
+    fillFromAround(colour, w, h, filled, (p) => mask[p] === 1);
+    return { mask: grown, classId: garment.classId, fill: { mask: filled, colour } };
+  });
+}
+
 /** The separate objects in a picture, largest first, each cut out on its own. */
 // The objects found, cut out of the full-size picture, largest first; the unnamed ones numbered (Item 1,
 // Item 2 ...), and repeated names too (Shoe 1, Shoe 2)
 function toObjects(
   img: HTMLImageElement,
-  found: Array<{ mask: Uint8Array; classId: number; jewellery?: boolean }>,
+  found: Array<{ mask: Uint8Array; classId: number; jewellery?: boolean; fill?: GapFill }>,
   w: number,
   h: number,
 ): SourceObject[] {
   const fit = w / img.naturalWidth;
   const objects: Array<SourceObject & { order: number }> = [];
-  for (const { mask, classId, jewellery } of found) {
+  for (const { mask, classId, jewellery, fill } of found) {
     const box = { minX: w, minY: h, maxX: -1, maxY: -1 };
     let pixels = 0;
     for (let p = 0; p < w * h; p += 1) {
@@ -763,7 +910,7 @@ function toObjects(
       if (y > box.maxY) box.maxY = y;
     }
     if (pixels < w * h * MIN_OBJECT) continue;
-    const { dataUrl, bounds } = cutOut(img, mask, w, h, box);
+    const { dataUrl, bounds } = cutOut(img, mask, w, h, box, fill);
     objects.push({
       id: `object-${objects.length}-${Date.now()}`,
       label: CLASS_NAMES[classId] ?? "",
@@ -1160,12 +1307,13 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** The separate objects in a picture, largest first, each cut out on its own. A photo's quick first answer
  * (by texture) is passed to onEarly while the slower checks (is there a person? what are they wearing?) run;
- * the answer returned is the final one. With garmentsOnly (the try-on's garment extraction), a photo goes
- * straight to the clothing model: no texture search (that's for jewelry on a display) and no person check. */
+ * the answer returned is the final one. A person on a plain background (a model in a studio shot) isn't taken as
+ * one thing: the clothing model finds what they wear. With garmentsOnly (the try-on's garment extraction), a
+ * photo goes straight to the clothing model: no texture search (that's for jewelry on a display). */
 export async function findSourceObjects(
   src: string,
   onEarly?: (objects: SourceObject[]) => void,
-  { garmentsOnly = false }: { garmentsOnly?: boolean } = {},
+  { garmentsOnly = false, inset = false }: { garmentsOnly?: boolean; inset?: boolean } = {},
 ): Promise<SourceObject[]> {
   const img = await loadImage(src);
   const fit = Math.min(1, WORK_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
@@ -1197,10 +1345,30 @@ export async function findSourceObjects(
         found.map((f) => CLASS_NAMES[f.classId] || "item").join(", "),
     );
 
-  // Things on a plain background: found at once, no model
-  const background = plainBackground(data, w, h);
+  // Things on a plain background: found at once, no model. (Not a person on a plain background, a model in a
+  // studio shot: the whole person would be one thing, so the clothing model finds the garments on them, as the
+  // try-on's extraction does; the Studio's goes on to look for jewellery on them too)
+  let background = plainBackground(data, w, h);
   if (background) {
-    const found = objectsOnPlainBackground(background, w, h).map((mask) => ({ mask, classId: 0 }));
+    const { by } = await hasPerson(parseCanvas).catch(() => ({ by: null }));
+    if (by === "face") background = null;
+    if (lowMemoryDevice()) releasePersonParser();
+  }
+  if (background) {
+    const masks = objectsOnPlainBackground(background, w, h);
+    // (A photo on the plain background, a screenshot of a shop's page: what's in the photo is looked for)
+    const box = inset ? null : photoInset(masks, w, h);
+    if (box) {
+      const inner = await objectsInInset(img, box, w, onEarly, garmentsOnly).catch((error) => {
+        console.warn("[Source objects] photo in the picture failed:", error);
+        return null;
+      });
+      if (inner) {
+        report("a photo in the picture", inner.map((o) => ({ classId: o.classId })));
+        return inner;
+      }
+    }
+    const found = masks.map((mask) => ({ mask, classId: 0 }));
     report("plain background", found);
     return toObjects(img, found, w, h);
   }
@@ -1209,7 +1377,7 @@ export async function findSourceObjects(
     await breathe();
     const classes = await parseFashionClasses(parseCanvas);
     await breathe();
-    const byClothing = objectsFromClothing(classes, w, h);
+    const byClothing = withGapsFilled(objectsFromClothing(classes, w, h), data, w, h);
     report("clothing (garments only)", byClothing);
     await breathe();
     return toObjects(img, byClothing, w, h);
@@ -1314,13 +1482,46 @@ export async function findSourceObjects(
     return toObjects(img, found, w, h);
   }
   if (!classes) classes = await parseFashionClasses(parseCanvas).catch(() => null);
-  const byClothing = classes ? objectsFromClothing(classes, w, h) : [];
+  const byClothing = classes ? withGapsFilled(objectsFromClothing(classes, w, h), data, w, h) : [];
   if (byClothing.length) {
     report(person ? "clothing (a person)" : "clothing (nothing clear by texture)", byClothing);
     return toObjects(img, byClothing, w, h);
   }
   report(person ? "texture (a person, no clothing)" : byTexture.length ? "texture (no clothing)" : "nothing", byTexture);
   return early;
+}
+
+// The objects in a photo that's part of a picture (box, in the picture looked at w wide), found as in a photo
+// on its own, where they are given in the whole picture; null if what's found is about all of the photo (it's
+// the thing itself: a square scarf on white)
+async function objectsInInset(
+  img: HTMLImageElement,
+  box: { x: number; y: number; width: number; height: number },
+  w: number,
+  onEarly: ((objects: SourceObject[]) => void) | undefined,
+  garmentsOnly: boolean,
+): Promise<SourceObject[] | null> {
+  const scale = img.naturalWidth / w;
+  // (A pixel in from the photo's edge each way: its border isn't the photo)
+  const x0 = Math.min(img.naturalWidth - 1, Math.round((box.x + 1) * scale));
+  const y0 = Math.min(img.naturalHeight - 1, Math.round((box.y + 1) * scale));
+  const x1 = Math.max(x0 + 1, Math.round((box.x + box.width - 1) * scale));
+  const y1 = Math.max(y0 + 1, Math.round((box.y + box.height - 1) * scale));
+  const crop = document.createElement("canvas");
+  crop.width = x1 - x0;
+  crop.height = y1 - y0;
+  const ctx = crop.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, x0, y0, crop.width, crop.height, 0, 0, crop.width, crop.height);
+  const place = (objects: SourceObject[]) =>
+    objects.map((o) => ({ ...o, bounds: { ...o.bounds, x: o.bounds.x + x0, y: o.bounds.y + y0 } }));
+  const found = await findSourceObjects(crop.toDataURL("image/png"), onEarly && ((early) => onEarly(place(early))), {
+    garmentsOnly,
+    inset: true,
+  });
+  if (!found.length) return null;
+  if (found.length === 1 && found[0].pixelCount >= crop.width * crop.height * INSET_WHOLE) return null;
+  return place(found);
 }
 
 /** Starts loading the models a photo needs (the body parser that looks for a person, and the clothing model)

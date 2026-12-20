@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { detectGarmentParts } from "../lib/garmentSegmenter";
 import { analyseBack, BACK_INSIDE_TINT, BACK_NECK_TINT, type BackAnalysis, type BackPoint } from "../lib/garmentBack";
-import { completeGarmentBySymmetry } from "../lib/garmentSymmetry";
 import { findSourceObjects, type SourceObject } from "../lib/sourceObjects";
 import { waitForPaint } from "./ProcessingHourglass";
 
@@ -42,6 +41,8 @@ interface GarmentPartPainterProps {
   extractAndBack?: boolean;
   // The garment image to try on, when it was extracted here (called on save, before onSave)
   onImageChange?: (src: string) => void;
+  // The parts already found (by the try-on's extraction), shown for correcting instead of detected again
+  initialMaskSrc?: string | null;
 }
 
 const smallButton: React.CSSProperties = {
@@ -66,6 +67,7 @@ export default function GarmentPartPainter({
   continueLabel = "Continue to Webcam →",
   extractAndBack = false,
   onImageChange,
+  initialMaskSrc = null,
 }: GarmentPartPainterProps) {
   // The picture as it came, and the garment extracted from it (when one was): the parts are marked on the latter
   const [originalSrc] = useState(imageSrc);
@@ -270,8 +272,8 @@ export default function GarmentPartPainter({
   const chooseGarment = async (garment: SourceObject | null) => {
     setChosenGarment(garment?.id ?? null);
     setIsMarkingFrontNeck(false);
-    // (Parts hidden in the picture, like a shoulder under long hair, filled in from the garment's other side)
-    setExtractedSrc(garment ? await completeGarmentBySymmetry(garment.imageDataUrl) : null);
+    // (The garment as extracted: its shape isn't changed and nothing is filled in)
+    setExtractedSrc(garment?.imageDataUrl ?? null);
   };
   const handleExtract = async () => {
     setIsExtracting(true);
@@ -294,13 +296,15 @@ export default function GarmentPartPainter({
     setAutoDetectError(null);
     try {
       await waitForPaint();
-      const data = await detectGarmentParts(workingSrc);
+      // (The parts the try-on found, on the first look at its garment; detected afresh when asked again)
+      const given = !autoMaskImageRef.current && !extractedSrc ? initialMaskSrc : null;
+      const maskSrc = given ?? (await detectGarmentParts(workingSrc)).maskDataUrl;
 
       const maskImg = new Image();
       await new Promise<void>((resolve, reject) => {
         maskImg.onload = () => resolve();
         maskImg.onerror = () => reject(new Error("Could not load detected mask image"));
-        maskImg.src = data.maskDataUrl;
+        maskImg.src = maskSrc;
       });
 
       autoMaskImageRef.current = maskImg;

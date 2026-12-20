@@ -42,6 +42,10 @@ const DOT_CLICK_SLOP = 4;
 const LAST_CLOTHING_CLASS = 13;
 
 const MOBILE_BREAKPOINT = 1024;
+// The design handed to the try-on is rendered this big (px, its longer side; the try-on parses pictures at this
+// size), at most this many times its size on screen
+const TRY_ON_RENDER_SIDE = 1024;
+const TRY_ON_RENDER_MAX_SCALE = 4;
 
 // Header controls scale with the browser window's width (height, padding and text, each between a
 // minimum and a maximum), so the header fits small windows and isn't cramped on large ones
@@ -656,13 +660,21 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
 
         // 7. COMPILING FLATTENED RENDER snapshot
         Promise.all(promises).then(() => {
-          clonedSvg.setAttribute("width", exportWidth.toString());
-          clonedSvg.setAttribute("height", exportHeight.toString());
+          // (Rendered larger than it shows on screen, up to TRY_ON_RENDER_SIDE on its longer side: the
+          // try-on stretches the garment onto a full-size photo, and a screen-size render comes out blurred)
+          const renderScale = Math.min(
+            TRY_ON_RENDER_MAX_SCALE,
+            Math.max(1, TRY_ON_RENDER_SIDE / Math.max(exportWidth, exportHeight, 1)),
+          );
+          const renderWidth = Math.round(exportWidth * renderScale);
+          const renderHeight = Math.round(exportHeight * renderScale);
+          clonedSvg.setAttribute("width", renderWidth.toString());
+          clonedSvg.setAttribute("height", renderHeight.toString());
           clonedSvg.setAttribute("viewBox", viewBox);
 
           clonedSvg.removeAttribute("class");
-          clonedSvg.style.width = `${exportWidth}px`;
-          clonedSvg.style.height = `${exportHeight}px`;
+          clonedSvg.style.width = `${renderWidth}px`;
+          clonedSvg.style.height = `${renderHeight}px`;
           clonedSvg.style.transform = "none";
 
           const serializer = new XMLSerializer();
@@ -675,8 +687,8 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
           }
 
           const canvas = document.createElement("canvas");
-          canvas.width = exportWidth;
-          canvas.height = exportHeight;
+          canvas.width = renderWidth;
+          canvas.height = renderHeight;
           const ctx = canvas.getContext("2d");
 
           if (!ctx) {
@@ -695,8 +707,8 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
 
           finalImg.onload = () => {
             URL.revokeObjectURL(svgUrl);
-            ctx.clearRect(0, 0, exportWidth, exportHeight);
-            ctx.drawImage(finalImg, 0, 0, exportWidth, exportHeight);
+            ctx.clearRect(0, 0, renderWidth, renderHeight);
+            ctx.drawImage(finalImg, 0, 0, renderWidth, renderHeight);
 
             const dataUrlOutput = canvas.toDataURL("image/png");
             setRenderedWorkspaceImg(dataUrlOutput);

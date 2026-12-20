@@ -35,7 +35,8 @@ export type GarmentRowBoundary = {
 //a single point on the garment image
 export type GarmentPoint = {x: number; y: number;};
 
-export type GarmentSleeve = { shoulder: GarmentPoint; cuff: GarmentPoint };
+// (width: the sleeve's average width, its area over its length: a long sleeve is a narrow tube, a cape sleeve wide)
+export type GarmentSleeve = { shoulder: GarmentPoint; cuff: GarmentPoint; width?: number };
 
 export type GarmentAnchorPoints = { //important points on the garment
   neckline: {
@@ -133,10 +134,28 @@ function firstNeckOpeningMark(data: Uint8ClampedArray): number {
 }
 
 function erasePaintedNeckOpening(pixels: Uint8ClampedArray, mask: GarmentMask, firstMark: number) {
+  // An opening has fabric beyond it (the back collar above): marks along the garment's top edge, with nothing
+  // above them (a one-shoulder or strapless neckline's lining), are its edge, not an opening, and stay. (Each
+  // column's highest fabric that isn't marked)
+  // An opening also has fabric either side of it (the shoulders): marks with none on one side, tucked under a
+  // strap, are its edge too. (Each row's outermost fabric that isn't marked)
+  const { width, height } = mask;
+  const highestFabric = new Int32Array(width).fill(-1);
+  const leftFabric = new Int32Array(height).fill(width), rightFabric = new Int32Array(height).fill(-1);
+  for (let index = 0; index < mask.data.length; index += 4) {
+    if (pixels[index + 3] < MIN_ALPHA || neckOpeningOpacity(mask.data, index)) continue;
+    const x = (index / 4) % width, y = Math.floor(index / 4 / width);
+    if (highestFabric[x] < 0) highestFabric[x] = y;
+    leftFabric[y] = Math.min(leftFabric[y], x);
+    rightFabric[y] = Math.max(rightFabric[y], x);
+  }
   for (let index = firstMark; index < mask.data.length; index += 4) {
     // The fully painted opening is clear, with a soft edge at partly painted pixels.
     const opacity = neckOpeningOpacity(mask.data, index);
-    if (opacity) pixels[index + 3] *= (255 - opacity) / 255;
+    if (!opacity) continue;
+    const x = (index / 4) % width, y = Math.floor(index / 4 / width);
+    if (highestFabric[x] < 0 || highestFabric[x] > y || x <= leftFabric[y] || x >= rightFabric[y]) continue;
+    pixels[index + 3] *= (255 - opacity) / 255;
   }
 }
 
@@ -524,6 +543,8 @@ function findEnclosedNeckOpening(mask: GarmentMask, bounds: readonly GarmentPart
  * neck pixels from its top edge down, while they stay neck; null unless they form a band across the centre. */
 /** Deepest an open back neck's middle sits below the garment's top, as a share of the garment's height */
 const MAX_BACK_NECK_DIP = 0.14;
+/** ... and as a share of the neck region's own height */
+const MAX_BACK_NECK_DIP_IN_COLLAR = 0.3;
 type OpenBackNeck = { pixels: number[]; columns: { x: number; bottom: number }[]; bodyTop: number; bodyBottom: number };
 function findOpenBackNeck(mask: GarmentMask, bounds: readonly GarmentPartBounds[]): OpenBackNeck | null {
   const body = bounds.find(({ part }) => part === "body");
@@ -532,12 +553,19 @@ function findOpenBackNeck(mask: GarmentMask, bounds: readonly GarmentPartBounds[
   const garmentTop = Math.min(...bounds.map((b) => b.minY));
   const bottom = body.maxY;
   const maxDepth = garmentTop + (bottom - garmentTop) * 0.3;
-  const centre = (body.minX + body.maxX) / 2;
+  // (The middle of the neck region, when there is one: a long skirt flared to one side, twirled, isn't the middle)
+  const collar = bounds.find(({ part }) => part === "neck");
+  const centre = collar ? (collar.minX + collar.maxX) / 2 : (body.minX + body.maxX) / 2;
   // A back neck sits about level with the shoulders, at the base of the neck. A neckline whose middle dips well
   // below them (a square or scoop neck showing skin above it) is the front neck, with no back in view
   let centreTop = garmentTop;
   while (centreTop <= bottom && data[(centreTop * width + Math.round(centre)) * 4 + 3] < MIN_ALPHA) centreTop++;
-  if (centreTop - garmentTop > (bottom - garmentTop) * MAX_BACK_NECK_DIP) return null;
+  const dip = centreTop - garmentTop;
+  if (dip > (bottom - garmentTop) * MAX_BACK_NECK_DIP) return null;
+  // ... and so is one whose middle dips through much of the neck region itself (a halter's or a V neck's straps
+  // running up either side of an open front), however long the garment below it: a back neck runs straight across
+  // the middle, at the top
+  if (collar && dip > collar.height * MAX_BACK_NECK_DIP_IN_COLLAR) return null;
   const columns: { x: number; bottom: number; pixels: number[] }[] = [];
   let centreCovered = false;
   for (let x = body.minX; x <= body.maxX; x++) {
@@ -822,6 +850,9 @@ export function cutOutNeckOpening(
   measuredBounds?: readonly GarmentPartBounds[],
 ): HTMLCanvasElement | null {
   if (!maskMatchesImage(image, mask)) return null;
+  // (A halter or one-shoulder garment has no neck opening to see through: what's marked at its top edge is its
+  // neckline's lining, kept)
+  if (isStrapped(mask)) return null;
   const firstMark = firstNeckOpeningMark(mask.data);
   const hasPaint = firstMark < mask.data.length;
   const opening = findEnclosedNeckOpening(mask, measuredBounds ?? measureBounds(mask));
@@ -1087,12 +1118,22 @@ const BUST_SHARE_OF_SHOULDERS = 0.7;
 /** ...and sits about this share of the shoulders' width below their tops */
 const BUST_BELOW_SHOULDERS = 0.35;
 
-/** A halter: the garment's very top is narrow and in the middle, its straps' ends going up round the neck (a
- * garment with shoulders tops out at its shoulders, either side, about as wide as its bodice) */
+/** A halter or one-shoulder garment: its very top is narrow, its straps' ends going up round the neck or its one
+ * strap over a shoulder (a garment with shoulders tops out at its shoulders, either side, about as wide as its
+ * bodice) */
 function isHalterTop(
   torso: Uint8Array, w: number, top: number, bottom: number,
   bodice: { left: number; right: number; width: number },
 ) {
+  return halterOrOneShoulder(torso, w, top, bottom, bodice) !== null;
+}
+
+/** "halter": the garment's very top narrow in the middle (its straps round the neck); "oneShoulder": narrow to
+ * one side and staying narrow a while down (a one-shoulder strap); null: neither */
+function halterOrOneShoulder(
+  torso: Uint8Array, w: number, top: number, bottom: number,
+  bodice: { left: number; right: number; width: number },
+): "halter" | "oneShoulder" | null {
   const last = top + Math.max(1, Math.round((bottom - top) * 0.02));
   let left = w, right = -1;
   for (let y = top; y <= last; y++) {
@@ -1102,10 +1143,41 @@ function isHalterTop(
       right = Math.max(right, x);
     }
   }
-  if (right < 0 || bodice.width < 4) return false;
+  if (right < 0 || bodice.width < 4) return null;
+  if (right - left >= bodice.width * HALTER_TOP_SHARE) return null;
+  // (Narrow at the very top, in the middle: a halter's straps round the neck)
   const middle = (bodice.left + bodice.right) / 2;
-  return right - left < bodice.width * HALTER_TOP_SHARE && Math.abs((left + right) / 2 - middle) < bodice.width * 0.15;
+  if (Math.abs((left + right) / 2 - middle) < bodice.width * 0.15) return "halter";
+  // (Narrow at the very top to one side: a one-shoulder dress's strap if it stays narrow a while down, as a
+  // strap does; not a high collar's edge or a shoulder seen first, with the garment's full width just below)
+  const strapEnd = top + Math.max(2, Math.round((bottom - top) * ONE_SHOULDER_STRAP_LENGTH));
+  for (let y = last + 1; y <= strapEnd; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!torso[y * w + x]) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+    }
+  }
+  return right - left < bodice.width * HALTER_TOP_SHARE ? "oneShoulder" : null;
 }
+/** A halter or one-shoulder garment (see halterOrOneShoulder), from its parts */
+function isStrapped(mask: GarmentMask) {
+  const torso = createTorsoMask(mask);
+  const w = mask.width;
+  let top = mask.height, bottom = -1;
+  for (let p = 0; p < torso.length; p++) {
+    if (!torso[p]) continue;
+    const y = Math.floor(p / w);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  if (bottom < 0) return false;
+  const bodice = findBodiceRow(torso, w, top, bottom);
+  return bodice !== null && halterOrOneShoulder(torso, w, top, bottom, bodice) !== null;
+}
+
+/** A one-shoulder strap stays narrow this far down the garment (a share of its height) */
+const ONE_SHOULDER_STRAP_LENGTH = 0.04;
 
 /** A halter's (or strapped or strapless garment's) bust line: its bodice row; null for a garment with shoulders */
 export function findGarmentBust(torso: Uint8Array, w: number, h: number): GarmentAnchorPoints["bust"] {
@@ -1128,8 +1200,42 @@ export function findGarmentBust(torso: Uint8Array, w: number, h: number): Garmen
       right = Math.max(right, x);
     }
   }
-  const strapped = right - left < bodice.width * STRAP_SHARE_OF_BODICE || isHalterTop(torso, w, top, bottom, bodice);
-  return strapped ? { left: { x: bodice.left, y: bodice.y }, right: { x: bodice.right, y: bodice.y } } : null;
+  const top2 = halterOrOneShoulder(torso, w, top, bottom, bodice);
+  const strapped = right - left < bodice.width * STRAP_SHARE_OF_BODICE || top2 !== null;
+  if (!strapped) return null;
+  // (A drape or a sash hanging from a one-shoulder dress's strap widens the bust row on that side only: the
+  // bodice is taken as wide as its other side, either side of the skirt's middle, the garment's lower part)
+  const centre = top2 === "oneShoulder" ? lowerMiddle(torso, w, top, bottom) : null;
+  let { left: bustLeft, right: bustRight } = bodice;
+  if (centre !== null && centre > bustLeft && centre < bustRight) {
+    const half = Math.min(centre - bustLeft, bustRight - centre);
+    if (Math.max(centre - bustLeft, bustRight - centre) > half * ONE_SIDED_DRAPE) {
+      bustLeft = Math.round(centre - half);
+      bustRight = Math.round(centre + half);
+    }
+  }
+  return { left: { x: bustLeft, y: bodice.y }, right: { x: bustRight, y: bodice.y } };
+}
+
+/** A bust row this much wider one side of the garment's middle than the other: a drape on that side */
+const ONE_SIDED_DRAPE = 1.25;
+
+/** The middle of the garment's lower part (its bottom 30%: a skirt hangs evenly about the body's middle) */
+function lowerMiddle(torso: Uint8Array, w: number, top: number, bottom: number) {
+  let sum = 0;
+  let rows = 0;
+  for (let y = Math.round(bottom - (bottom - top) * 0.3); y <= bottom; y++) {
+    let left = w, right = -1;
+    for (let x = 0; x < w; x++) {
+      if (!torso[y * w + x]) continue;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+    }
+    if (right < left) continue;
+    sum += (left + right) / 2;
+    rows += 1;
+  }
+  return rows ? sum / rows : null;
 }
 
 /** The bodice: the widest row in the top fifth of the garment (the bust of a dress or top, under its straps) */
@@ -1241,7 +1347,10 @@ function measureSleeve(
     cuffY += band.y;
     cuffPixels += band.count;
   }
-  return cuffPixels ? { shoulder, cuff: { x: cuffX / cuffPixels, y: cuffY / cuffPixels } } : null;
+  if (!cuffPixels) return null;
+  const cuff = { x: cuffX / cuffPixels, y: cuffY / cuffPixels };
+  const length = Math.max(1, Math.hypot(cuff.x - shoulder.x, cuff.y - shoulder.y));
+  return { shoulder, cuff, width: pixels.length / length };
 }
 
 function measureSleeves(

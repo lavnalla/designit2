@@ -3,10 +3,10 @@
 
 import { tryOnGarment, type PhotoParse } from "./photoTryOn";
 
-self.onmessage = (e: MessageEvent<{ id: number; person: PhotoParse; garment: PhotoParse }>) => {
+self.onmessage = (e: MessageEvent<{ id: number; person: PhotoParse; garment: PhotoParse; fit?: boolean }>) => {
   const { id } = e.data;
   try {
-    const { image, report } = tryOnGarment(e.data.person, e.data.garment);
+    const { image, report } = tryOnGarment(e.data.person, e.data.garment, { fit: e.data.fit ?? true });
     (self as unknown as Worker).postMessage({ id, image, report }, [image.data.buffer]);
   } catch (err) {
     (self as unknown as Worker).postMessage({ id, error: err instanceof Error ? err.message : String(err) });

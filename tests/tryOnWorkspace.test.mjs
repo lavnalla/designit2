@@ -19,8 +19,11 @@ vm.runInNewContext(outputText, {
   require: (id) => {
     if (id === "next/dynamic") return (loader) => {
       if (String(loader).includes("GarmentDetector")) return () => React.createElement("div", { "data-detector": "garment" });
-      const kind = String(loader).includes("LiveGarmentTryOn") ? "live" : "photo";
-      return (props) => React.createElement("div", { "data-preview": kind, "data-garment": props.selectedImageSrc, "data-mask": props.partMaskSrc });
+      const kind = String(loader).includes("LiveGarmentTryOn") ? "live" : String(loader).includes("FaceOnDressTryOn") ? "face" : "photo";
+      return (props) => React.createElement("div", {
+        "data-preview": kind, "data-camera": props.camera ? "yes" : undefined,
+        "data-garment": props.selectedImageSrc ?? props.garmentSrc ?? undefined, "data-mask": props.partMaskSrc ?? props.maskSrc ?? undefined,
+      });
     };
     if (id === "next/link") return ({ href, children, ...props }) => React.createElement("a", { ...props, href }, children);
     if (id === "next/navigation") return { useSearchParams: () => ({ get: () => requestedMode }) };
@@ -32,17 +35,20 @@ const render = (props, queryMode = null) => {
   return renderToStaticMarkup(React.createElement(module.exports.default, props));
 };
 
-test("Studio photo entry selects the real photo workflow and transfers the rendered design and mask", () => {
+test("Studio photo entry opens the face try-on on the rendered design and its mask, the fitted one offered too", () => {
   const html = render({ embedded: true, initialMode: "photo", selectedImageSrc: "studio-render.png", partMaskSrc: "studio-regions.png" });
   assert.match(html, /id="tryon-tab-photo"[^>]*aria-selected="true"/);
-  assert.match(html, /data-preview="photo" data-garment="studio-render.png" data-mask="studio-regions.png"/);
+  assert.match(html, /data-preview="face" data-garment="studio-render.png" data-mask="studio-regions.png"/);
+  assert.doesNotMatch(html, /data-camera/);
+  assert.match(html, /aria-label="Photo try-on way"[\s\S]*The garment fitted on my photo/);
   assert.doesNotMatch(html, /data-preview="live"|<main|Open design editor/);
 });
 
-test("Studio webcam entry selects Live and keeps the same asset contract", () => {
+test("Studio webcam entry selects Live: the face try-on by camera, on the same design and mask", () => {
   const html = render({ embedded: true, initialMode: "live", selectedImageSrc: "studio-render.png", partMaskSrc: "studio-regions.png" });
   assert.match(html, /id="tryon-tab-live"[^>]*aria-selected="true"/);
-  assert.match(html, /data-preview="live" data-garment="studio-render.png" data-mask="studio-regions.png"/);
+  assert.match(html, /data-preview="face" data-camera="yes" data-garment="studio-render.png" data-mask="studio-regions.png"/);
+  assert.match(html, /aria-label="Live try-on way"[\s\S]*The garment on my camera/);
   assert.doesNotMatch(html, /data-preview="photo"/);
 });
 
@@ -50,17 +56,17 @@ test("standalone photo page remains available without a Studio garment", () => {
   const html = render({ initialMode: "photo" });
   assert.match(html, /<main/);
   assert.match(html, /Open design editor/);
-  assert.match(html, /data-preview="photo"/);
+  assert.match(html, /data-preview="face"/);
   assert.doesNotMatch(html, /data-garment|data-mask/);
 });
 
 test("standalone navigation follows the URL when the component's initial mode is stale", () => {
-  assert.match(render({ initialMode: "live" }, "photo"), /data-preview="photo"/);
-  assert.match(render({ initialMode: "photo" }, "live"), /data-preview="live"/);
+  assert.match(render({ initialMode: "live" }, "photo"), /id="tryon-tab-photo"[^>]*aria-selected="true"[\s\S]*data-preview="face"/);
+  assert.match(render({ initialMode: "photo" }, "live"), /id="tryon-tab-live"[^>]*aria-selected="true"[\s\S]*data-preview="face" data-camera="yes"/);
 });
 
 test("embedded Studio mode stays independent of the surrounding page query", () => {
-  assert.match(render({ embedded: true, initialMode: "photo" }, "live"), /data-preview="photo"/);
+  assert.match(render({ embedded: true, initialMode: "photo" }, "live"), /id="tryon-tab-photo"[^>]*aria-selected="true"/);
 });
 
 test("standalone page offers garment extraction as its own step above the try-on; Studio entry does not", () => {

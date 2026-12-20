@@ -254,6 +254,9 @@ test("reads cleaned canvas textures and checks visible triangles per sleeve", ()
   const source = fixtures.get(fixture(20, 20, ({ pixel }) => {
     pixel(4, 3, [10, 20, 30, 255]);
     pixel(4, 4, [40, 50, 60, 255]);
+    // (Fabric either side of the opening: the shoulders)
+    pixel(1, 4, [40, 50, 60, 255]);
+    pixel(8, 4, [40, 50, 60, 255]);
     pixel(15, 14, [70, 80, 90, 220]);
   }));
   const opening = fixtures.get(fixture(20, 20, ({ pixel }) => pixel(4, 4, [255, 0, 255, 255])));
@@ -282,33 +285,60 @@ test("keeps the original garment if the sleeve split cannot read its canvas", ()
 });
 
 test("neck opening paint clears only the marked texture alpha", () => {
-  const key = fixture(4, 1, ({ pixel }) => {
-    pixel(0, 0, [5, 10, 15, 255]);
-    pixel(1, 0, [25, 30, 35, 200]);
-    pixel(2, 0, [45, 50, 55, 180]);
-    pixel(3, 0, [65, 70, 75, 220]);
+  // (A row of collar fabric above the opening, and fabric either side of it: the shoulders)
+  const key = fixture(6, 2, ({ pixel }) => {
+    for (let x = 0; x < 6; x++) pixel(x, 0, [1, 2, 3, 255]);
+    pixel(0, 1, [9, 9, 9, 255]);
+    pixel(1, 1, [5, 10, 15, 255]);
+    pixel(2, 1, [25, 30, 35, 200]);
+    pixel(3, 1, [45, 50, 55, 180]);
+    pixel(4, 1, [65, 70, 75, 220]);
+    pixel(5, 1, [9, 9, 9, 255]);
   });
   const image = fixtures.get(key);
+  const blue = [0, 0, 255, 255];
   const mask = {
-    width: 4, height: 1,
+    width: 6, height: 2,
     data: new Uint8ClampedArray([
+      ...blue, ...blue, ...blue, ...blue, ...blue, ...blue, // The collar
+      ...blue, // A shoulder
       255, 0, 255, 255, // Fully painted opening.
       247, 12, 250, 128, // Soft edge of the paint.
       0, 0, 255, 255, // Blue marks the fabric around the opening.
       255, 0, 255, 0,
+      ...blue, // The other shoulder
     ]),
   };
   const texture = cutOutMarkedNeckOpening(image, mask);
-  assert.deepEqual([texture.width, texture.height], [4, 1]);
+  assert.deepEqual([texture.width, texture.height], [6, 2]);
   assert.equal(canvasCreations, 1);
   assert.equal(canvasReads, 1);
-  assert.deepEqual([...canvasWrites[0]], [
+  assert.deepEqual([...canvasWrites[0]].slice(24), [
+    9, 9, 9, 255,
     5, 10, 15, 0,
     25, 30, 35, 100,
     45, 50, 55, 180,
     65, 70, 75, 220,
+    9, 9, 9, 255,
   ]);
-  assert.equal(image.data[3], 255);
+  assert.equal(image.data[31], 255);
+});
+
+test("neck marks along a garment's top edge, with no fabric above them (a one-shoulder neckline), stay", () => {
+  const key = fixture(2, 2, ({ pixel }) => {
+    pixel(0, 0, [5, 10, 15, 255]);
+    pixel(1, 0, [5, 10, 15, 255]);
+    pixel(0, 1, [5, 10, 15, 255]);
+    pixel(1, 1, [5, 10, 15, 255]);
+  });
+  const image = fixtures.get(key);
+  const mask = { width: 2, height: 2, data: new Uint8ClampedArray([
+    255, 0, 255, 255, 0, 255, 0, 255,
+    0, 255, 0, 255, 0, 255, 0, 255,
+  ]) };
+  const texture = cutOutMarkedNeckOpening(image, mask);
+  assert.ok(texture);
+  assert.equal(canvasWrites[0][3], 255);
 });
 
 test("neck opening skips unmarked and mismatched masks before creating a canvas", () => {
