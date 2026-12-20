@@ -26,7 +26,12 @@ async function parseOf(image: HTMLImageElement): Promise<{ image: Img; parse: Pa
   };
 }
 
-function pixelsOf(image: HTMLImageElement): Img | null {
+/** The neck opening's colour in a garment's part mask (its back, seen through the neck, marked the same) */
+const NECK_OPENING = [255, 0, 255];
+
+/** The garment's pixels, at most GARMENT_MAX_SIDE, with its neck opening (and its back seen through it, the part
+ * mask marking that as opening) see-through: the wearer's neck goes in front of the back of the collar */
+function pixelsOf(image: HTMLImageElement, mask: HTMLImageElement | null): Img | null {
   const fit = Math.min(1, GARMENT_MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(image.naturalWidth * fit));
@@ -34,15 +39,25 @@ function pixelsOf(image: HTMLImageElement): Img | null {
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return context.getImageData(0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  if (mask) {
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(mask, 0, 0, canvas.width, canvas.height);
+    const parts = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let o = 0; o < parts.length; o += 4) {
+      const near = Math.abs(parts[o] - NECK_OPENING[0]) + Math.abs(parts[o + 1] - NECK_OPENING[1]) + Math.abs(parts[o + 2] - NECK_OPENING[2]) < 60;
+      if (near && parts[o + 3] > 128) pixels.data[o + 3] = 0;
+    }
+  }
+  return pixels;
 }
 
 /**
  * Try-on by the person's face: their face and neck put on the garment's photo, in place of the model's, or above
  * the garment when no one is wearing it. Everything runs in the browser.
  */
-export default function FaceOnDressTryOn({ garmentSrc, photoSrc, onGarmentFile, extraction }: {
-  garmentSrc?: string | null; photoSrc?: string | null; onGarmentFile?: (file: File) => void;
+export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarmentFile, extraction }: {
+  garmentSrc?: string | null; maskSrc?: string | null; photoSrc?: string | null; onGarmentFile?: (file: File) => void;
   /** The garment's extraction, shown under its photo's picker */
   extraction?: ReactNode;
 }) {
@@ -79,7 +94,8 @@ export default function FaceOnDressTryOn({ garmentSrc, photoSrc, onGarmentFile, 
         // No one wearing it: the head above the garment
         if (!result) {
           setStatus("Putting your face above the garment…");
-          const garment = pixelsOf(await loadImage(garmentSrc));
+          const mask = maskSrc ? await loadImage(maskSrc).catch(() => null) : null;
+          const garment = pixelsOf(await loadImage(garmentSrc), mask);
           if (cancelled) return;
           result = garment && headOnGarment(garment, user.image, user.parse);
         }
@@ -100,7 +116,7 @@ export default function FaceOnDressTryOn({ garmentSrc, photoSrc, onGarmentFile, 
       }
     })();
     return () => { cancelled = true; };
-  }, [personSrc, garmentSrc, photoSrc]);
+  }, [personSrc, garmentSrc, maskSrc, photoSrc]);
 
   const choosePerson = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

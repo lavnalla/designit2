@@ -67,7 +67,7 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
           {([["face", "My face on the garment's photo"], ["fit", "The garment fitted on my photo"]] as const).map(([way, label]) => <button key={way} type="button" role="radio" aria-checked={photoWay === way} onClick={() => setPhotoWay(way)} className={`rounded-lg px-4 py-2 text-sm font-semibold ${photoWay === way ? "bg-[#0f1a3a] text-[#f3d98b]" : "text-[#0f1a3a] hover:bg-[#faf6ec]"}`}>{label}</button>)}
         </div>}
         {mode === value && (value === "live" ? <LiveTryOn selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} studioGarment={studioGarment} extraction={extraction} />
-          : photoWay === "face" ? <FaceTryOn garmentSrc={garmentSrc} photoSrc={extracted?.photoSrc ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />
+          : photoWay === "face" ? <FaceTryOn garmentSrc={garmentSrc} maskSrc={garmentMaskSrc} photoSrc={extracted?.photoSrc ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />
           : <PhotoTryOn embedded selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} hemOnBody={extracted?.hemOnBody ?? null} onGarmentFile={setGarmentFile} studioGarment={studioGarment} extraction={extraction} />)}
       </section>)}
       <p className="mt-4 text-xs text-slate-600">Switching modes releases the camera and clears that mode’s unsaved preview. Save your image or JSON first.</p>
