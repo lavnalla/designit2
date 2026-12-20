@@ -10,6 +10,8 @@ const imageTypes = "image/png,image/jpeg,image/webp";
 const DEFAULT_NUDGE = { x: 0, y: -0.09 };
 /** The garment's cut-out is worked on at most this size (its longer side) */
 const GARMENT_MAX_SIDE = 1024;
+/** With the camera kept updating, a new photo this often (if the last one's done) */
+const CAMERA_EVERY_MS = 2500;
 
 function loadImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
@@ -71,8 +73,10 @@ function pixelsOf(image: HTMLImageElement, mask: HTMLImageElement | null): Img |
  * Try-on by the person's face: their face and neck put on the garment's photo, in place of the model's, or above
  * the garment when no one is wearing it. Everything runs in the browser.
  */
-export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarmentFile, extraction }: {
+export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarmentFile, extraction, camera = false }: {
   garmentSrc?: string | null; maskSrc?: string | null; photoSrc?: string | null; onGarmentFile?: (file: File) => void;
+  /** Your photo from your camera, taken when asked or every few seconds, in place of a photo file */
+  camera?: boolean;
   /** The garment's extraction, shown under its photo's picker */
   extraction?: ReactNode;
 }) {
@@ -93,7 +97,14 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
   const [nudge, setNudge] = useState(DEFAULT_NUDGE);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  useEffect(() => () => { if (personSrc) URL.revokeObjectURL(personSrc); }, [personSrc]);
+  useEffect(() => () => {
+    if (!personSrc) return;
+    URL.revokeObjectURL(personSrc);
+    parses.delete(personSrc);
+  }, [personSrc]);
+  // (Once a try-on's shown, it stays while the next is worked out: a camera's photos don't make it flicker)
+  const [shown, setShown] = useState(false);
+  useEffect(() => { if (done) setShown(true); }, [done]);
 
   useEffect(() => {
     if (!personSrc || !garmentSrc) return;
@@ -170,7 +181,9 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
     // (The controls on the left, the preview beside them, on wide screens)
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] lg:items-start" style={busy ? { cursor: "wait" } : undefined} aria-busy={busy}>
     <div className="grid gap-4">
-      <PhotoButton title="Your photo" hint="your face and neck are used; it stays on this device" chosen={personName} onFile={(file) => choosePerson(file)} />
+      {camera
+        ? <CameraPhoto busy={busy} onPhoto={(src) => { setPersonName("From your camera"); setPersonSrc(src); }} />
+        : <PhotoButton title="Your photo" hint="your face and neck are used; it stays on this device" chosen={personName} onFile={(file) => choosePerson(file)} />}
       {onGarmentFile && <PhotoButton title="Garment photo" hint="a model wearing it, or the garment on its own" chosen={garmentName} onFile={(file) => {
         setGarmentName(file.name);
         setGarmentPending(true);
@@ -185,10 +198,10 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
         {status ?? "Finding the garment in its photo…"}
       </p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
-      {!done && !busy && <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[#c9973b]/50 p-6 text-center text-sm text-slate-600">Your try-on shows here.</div>}
+      {!shown && !busy && <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[#c9973b]/50 p-6 text-center text-sm text-slate-600">Your try-on shows here.</div>}
       {/* (The picture, its sliders beside it, to see both at once) */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-      <canvas ref={canvasRef} aria-label="You wearing the garment" hidden={!done}
+      <canvas ref={canvasRef} aria-label="You wearing the garment" hidden={!shown}
         style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: 8, background: "#fff", minWidth: 0 }} />
       {personSrc && garmentSrc && <div className="grid w-full shrink-0 gap-3 text-sm sm:w-48">
         <label className="grid gap-1">
@@ -229,6 +242,68 @@ function PhotoButton({ title, hint, chosen, onFile }: { title: string; hint: str
         event.target.value = "";
         if (file) onFile(file);
       }} />
+    </div>
+  );
+}
+
+/** Your photo from your camera: its picture shown, a photo taken when asked, or every few seconds while kept
+ * updating (not while the last one's still being worked on) */
+function CameraPhoto({ busy, onPhoto }: { busy: boolean; onPhoto: (src: string) => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [on, setOn] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const busyRef = useRef(busy);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
+
+  const start = async () => {
+    setProblem(null);
+    if (!navigator.mediaDevices?.getUserMedia) { setProblem("Camera access needs HTTPS or localhost and a browser that supports it."); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } } });
+      if (video.current) { video.current.srcObject = stream; await video.current.play(); }
+      setOn(true);
+    } catch {
+      setProblem("The camera couldn't be started. Allow camera access and try again.");
+    }
+  };
+  // (The camera stopped when this goes)
+  useEffect(() => {
+    const element = video.current;
+    return () => { (element?.srcObject as MediaStream | null)?.getTracks().forEach((track) => track.stop()); };
+  }, []);
+
+  const take = () => {
+    const element = video.current;
+    if (!element || !element.videoWidth) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = element.videoWidth;
+    canvas.height = element.videoHeight;
+    canvas.getContext("2d")?.drawImage(element, 0, 0);
+    canvas.toBlob((blob) => { if (blob) onPhoto(URL.createObjectURL(blob)); }, "image/jpeg", 0.92);
+  };
+  const takeRef = useRef(take);
+  useEffect(() => { takeRef.current = take; });
+  useEffect(() => {
+    if (!updating || !on) return;
+    const timer = window.setInterval(() => { if (!busyRef.current) takeRef.current(); }, CAMERA_EVERY_MS);
+    return () => window.clearInterval(timer);
+  }, [updating, on]);
+
+  const button = "rounded-xl bg-[#0f1a3a] px-4 py-2 text-sm font-semibold text-[#f3d98b] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8a641f] disabled:opacity-50";
+  return (
+    <div className="grid gap-2">
+      <div><span className="font-semibold">Your camera</span> <span className="text-sm text-slate-600">(stand facing it, shoulders in view; it stays on this device)</span></div>
+      <video ref={video} muted playsInline aria-label="Your camera" hidden={!on} className="w-full max-w-xs rounded-lg" style={{ transform: "scaleX(-1)" }} />
+      <div className="flex flex-wrap items-center gap-3">
+        {!on && <button type="button" onClick={() => void start()} className={button}>Start camera</button>}
+        {on && <button type="button" onClick={take} disabled={busy} className={button}>Take my photo</button>}
+        {on && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={updating} onChange={(event) => setUpdating(event.target.checked)} />
+          Keep updating (every few seconds)
+        </label>}
+      </div>
+      {problem && <p role="alert" className="text-sm text-red-700">{problem}</p>}
     </div>
   );
 }

@@ -1307,8 +1307,9 @@ const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /** The separate objects in a picture, largest first, each cut out on its own. A photo's quick first answer
  * (by texture) is passed to onEarly while the slower checks (is there a person? what are they wearing?) run;
- * the answer returned is the final one. With garmentsOnly (the try-on's garment extraction), a photo goes
- * straight to the clothing model: no texture search (that's for jewelry on a display) and no person check. */
+ * the answer returned is the final one. A person on a plain background (a model in a studio shot) isn't taken as
+ * one thing: the clothing model finds what they wear. With garmentsOnly (the try-on's garment extraction), a
+ * photo goes straight to the clothing model: no texture search (that's for jewelry on a display). */
 export async function findSourceObjects(
   src: string,
   onEarly?: (objects: SourceObject[]) => void,
@@ -1345,10 +1346,10 @@ export async function findSourceObjects(
     );
 
   // Things on a plain background: found at once, no model. (Not a person on a plain background, a model in a
-  // studio shot, when only garments are wanted: the whole person would be one thing, so the clothing model
-  // finds the garments on them)
+  // studio shot: the whole person would be one thing, so the clothing model finds the garments on them, as the
+  // try-on's extraction does; the Studio's goes on to look for jewellery on them too)
   let background = plainBackground(data, w, h);
-  if (background && garmentsOnly) {
+  if (background) {
     const { by } = await hasPerson(parseCanvas).catch(() => ({ by: null }));
     if (by === "face") background = null;
     if (lowMemoryDevice()) releasePersonParser();

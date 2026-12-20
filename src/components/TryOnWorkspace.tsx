@@ -24,7 +24,7 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
   // A garment image chosen in a try-on tab: it goes through the same extraction and back detection
   const [garmentFile, setGarmentFile] = useState<File | null>(null);
   // (The face way first; in the Studio, its design fitted onto the photo as before)
-  const [photoWay, setPhotoWay] = useState<PhotoWay>(() => (embedded && selectedImageSrc ? "fit" : "face"));
+  const [photoWay, setPhotoWay] = useState<PhotoWay>("face");
   // The extraction panel: always on the standalone page; in the Studio once a garment image is chosen in a tab
   const showDetector = (!embedded && !selectedImageSrc) || garmentFile !== null;
   const garmentSrc = extracted?.src ?? selectedImageSrc;
@@ -63,10 +63,13 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
         {modes.map((value, index) => <button key={value} ref={(element) => { tabs.current[index] = element; }} id={`tryon-tab-${value}`} role="tab" type="button" aria-selected={mode === value} aria-controls={`tryon-panel-${value}`} tabIndex={mode === value ? 0 : -1} onClick={() => choose(value)} onKeyDown={(event) => navigate(event, index)} className={`min-h-12 rounded-xl px-5 py-3 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#8a641f] ${mode === value ? "bg-[#0f1a3a] text-[#f3d98b]" : "text-[#0f1a3a] hover:bg-[#faf6ec]"}`}>{value === "live" ? "Live Try-On" : "Photo Try-On"}</button>)}
       </div>
       {modes.map((value) => <section key={value} hidden={mode !== value} id={`tryon-panel-${value}`} role="tabpanel" aria-labelledby={`tryon-tab-${value}`} tabIndex={0} className="rounded-2xl border border-[#c9973b]/25 bg-white p-3 shadow-sm sm:p-6">
-        {mode === value && value === "photo" && <div role="radiogroup" aria-label="Photo try-on way" className="mb-5 flex w-fit flex-wrap gap-2 rounded-xl border border-[#c9973b]/40 p-1">
-          {([["face", "My face on the garment's photo"], ["fit", "The garment fitted on my photo"]] as const).map(([way, label]) => <button key={way} type="button" role="radio" aria-checked={photoWay === way} onClick={() => setPhotoWay(way)} className={`rounded-lg px-4 py-2 text-sm font-semibold ${photoWay === way ? "bg-[#0f1a3a] text-[#f3d98b]" : "text-[#0f1a3a] hover:bg-[#faf6ec]"}`}>{label}</button>)}
+        {mode === value && <div role="radiogroup" aria-label={value === "live" ? "Live try-on way" : "Photo try-on way"} className="mb-5 flex w-fit flex-wrap gap-2 rounded-xl border border-[#c9973b]/40 p-1">
+          {(value === "live"
+            ? [["face", "My face on the garment's photo"], ["fit", "The garment on my camera"]] as const
+            : [["face", "My face on the garment's photo"], ["fit", "The garment fitted on my photo"]] as const).map(([way, label]) => <button key={way} type="button" role="radio" aria-checked={photoWay === way} onClick={() => setPhotoWay(way)} className={`rounded-lg px-4 py-2 text-sm font-semibold ${photoWay === way ? "bg-[#0f1a3a] text-[#f3d98b]" : "text-[#0f1a3a] hover:bg-[#faf6ec]"}`}>{label}</button>)}
         </div>}
-        {mode === value && (value === "live" ? <LiveTryOn selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} studioGarment={studioGarment} extraction={extraction} />
+        {mode === value && (value === "live" && photoWay === "face" ? <FaceTryOn camera garmentSrc={garmentSrc} maskSrc={garmentMaskSrc} photoSrc={extracted?.photoSrc ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />
+          : value === "live" ? <LiveTryOn selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} onGarmentFile={setGarmentFile} studioGarment={studioGarment} extraction={extraction} />
           : photoWay === "face" ? <FaceTryOn garmentSrc={garmentSrc} maskSrc={garmentMaskSrc} photoSrc={extracted?.photoSrc ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />
           : <PhotoTryOn embedded selectedImageSrc={garmentSrc} partMaskSrc={garmentMaskSrc} hemOnBody={extracted?.hemOnBody ?? null} onGarmentFile={setGarmentFile} studioGarment={studioGarment} extraction={extraction} />)}
       </section>)}
