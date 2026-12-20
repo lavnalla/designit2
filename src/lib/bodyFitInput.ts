@@ -13,5 +13,12 @@ export function bodyFitInput(person: Pick<PhotoParse, "image" | "human" | "pose"
     throw new Error("A shoulder is outside the photo. Use a photo with both shoulders fully in frame.");
   }
   const json = buildAnchorsJson(anchors, width, height);
-  return { json, landmarks: parsePersonLandmarkJson(json) };
+  // (Knees and ankles, for how far down a long dress reaches)
+  const levelOf = (a: number, b: number) => {
+    const pose = person.pose;
+    if (!pose || pose.length <= Math.max(a, b)) return null;
+    const seen = (i: number) => (pose[i].visibility ?? 1) >= 0.5;
+    return seen(a) && seen(b) ? (pose[a].y + pose[b].y) / 2 : null;
+  };
+  return { json, landmarks: { ...parsePersonLandmarkJson(json), kneeY: levelOf(25, 26), ankleY: levelOf(27, 28) } };
 }

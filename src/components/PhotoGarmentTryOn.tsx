@@ -6,7 +6,7 @@
 //React updates the state and re-renders
 //useRef used to store info that doesn't change
 //useEffect used to run code after the component renders
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import * as THREE from "three";
 import Link from "next/link";
 import {
@@ -25,12 +25,14 @@ import {
   warpSleeveMesh,
 } from "../lib/shirtLandmarkFit";
 import { getLandmarkWaistWeight } from "../lib/shirtLandmarkTorso";
+import { coverClothes, type ClothesMask, type TorsoReach } from "../lib/bodyCover";
+import { withSilhouette, type BodyMask } from "../lib/silhouetteArms";
+import { mirrored, paintSleeveAlongArm, sleevePiece, type Pixels } from "../lib/sleeveOnArm";
 import GarmentPartPainter from "./GarmentPartPainter";
 import PhotoTryOnLayer from "./PhotoTryOnLayer";
-import { swapGarmentOnPhoto } from "../lib/photoGarmentSwap";
-import { toParseCanvas } from "../lib/photoTryOnParsing";
 import BodyLandmarkOverlay from "./BodyLandmarkOverlay";
-import { detectPersonForFit } from "../lib/personPhotoAnalysis";
+import { detectPersonForFit, getPersonPhotoSource } from "../lib/personPhotoAnalysis";
+import { measureBody, withKnownWaist, type BodyMeasurements } from "../lib/bodyMeasurements";
 import {
   cutOutNeckOpening,
   extractGarmentVertexParts,
@@ -44,7 +46,20 @@ const buttonStyle: CSSProperties = {
   background: "#292524", color: "#fff", border: "1px solid #292524",
   borderRadius: 6, padding: "10px 14px", cursor: "pointer", margin: "6px 0",
 };
-const DEFAULT_SLEEVE_STRENGTH = 0.65;
+// (The garment's arm parts, sleeves and drapes, laid all along the wearer's arms, its body on their body; the
+// wearer's arm under a sleeve isn't drawn over it)
+const DEFAULT_SLEEVE_STRENGTH = 1;
+/** The wearer's silhouette from the person parse: 1 their clothes, 2 their skin */
+function bodyMaskOf(parse: { human: ArrayLike<number>; image: { width: number; height: number } }): BodyMask {
+  const mask = new Uint8Array(parse.human.length);
+  for (let i = 0; i < mask.length; i++) mask[i] = parse.human[i] === HUMAN_CLOTHES ? 1 : parse.human[i] === HUMAN_SKIN ? 2 : 0;
+  return { width: parse.image.width, height: parse.image.height, mask };
+}
+/** A sleeve this many times as long as the arm, or more, hangs (a drape) */
+const HANGING_SLEEVE = 1.4;
+/** The person parse's classes for clothes and for skin */
+const HUMAN_CLOTHES = 4;
+const HUMAN_SKIN = 2;
 const DEFAULT_SLEEVE_SPREAD = 0.75;
 const SLEEVE_SIDES = ["left", "right"] as const;
 
@@ -56,6 +71,7 @@ type LoadedImage = { image: HTMLImageElement; name: string };
 type LoadedGarment = LoadedImage & { request: number };
 type LengthWarp = {
   scale: number;
+  scaleAbove?: number;
   anchor?: { y: number; shoulderLineSlope?: number };
 };
 const imageTypes = "image/png,image/jpeg,image/webp";
@@ -101,13 +117,18 @@ function FilePicker({ label, accept, loadedName, disabled, onSelect }: {
   );
 }
 
-export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null, onGarmentFile, studioGarment = false }: {
+export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, partMaskSrc = null, hemOnBody = null, onGarmentFile, studioGarment = false, extraction }: {
   embedded?: boolean; selectedImageSrc?: string; partMaskSrc?: string | null;
+  // Where the garment's hem was on the person wearing it in its photo (a place on the body, see bodyLength): it
+  // goes to the same place on the wearer
+  hemOnBody?: number | null;
   // The garment is the Studio's design, passed on: no garment picker
   studioGarment?: boolean;
   // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
   // instead of straight onto the photo; the garment comes back through selectedImageSrc
   onGarmentFile?: (file: File) => void;
+  // The garment extraction (the try-on page's), shown under the garment picker
+  extraction?: ReactNode;
 } = {}) {
   //references to HTML elements and Three.js objects
   const mountRef = useRef<HTMLDivElement>(null);
@@ -131,7 +152,7 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     name: string;
   } | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
-  const [showBodyPoints, setShowBodyPoints] = useState(true);
+  const [showBodyPoints, setShowBodyPoints] = useState(false);
   const [shoulderJsonError, setShoulderJsonError] = useState<string | null>(null);
   //controls whether the garment editing window is open
   //garment segmentation
@@ -159,34 +180,82 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
   const sleeveStrength = sleeveStrengthOverride ?? (followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH);
   const separateLeftSleeve = Boolean(landmarkFit?.leftSleeve?.overlapsTorso);
   const separateRightSleeve = Boolean(landmarkFit?.rightSleeve?.overlapsTorso);
-  const hideLeftSleeve = Boolean(landmarkFit?.hiddenSleeves.left && sleeveStrength > 0);
-  const hideRightSleeve = Boolean(landmarkFit?.hiddenSleeves.right && sleeveStrength > 0);
   const [coveredSleeves, setCoveredSleeves] = useState({ left: false, right: false });
-  const waist = waistOverride ?? landmarkFit?.waistNarrowing ?? 0;
+  // Only stretchy or elastic fabric is drawn in to the wearer's waist; other fabric hangs as it is (widened
+  // where the wearer's wider, never narrowed)
+  const [stretchy, setStretchy] = useState(false);
+  // The garment's body widened to cover the wearer's own clothes, edge to edge (on by default)
+  const [coverOwn, setCoverOwn] = useState(true);
+  // The garment's arm parts put onto the wearer's arms, in their arms' own shape and size
+  const [sleevesOnArms, setSleevesOnArms] = useState(true);
+  const sleeveCanvasRef = useRef<HTMLCanvasElement>(null);
+  // The wearer's own clothes in the photo, and how far their torso reaches (from the last fit)
+  const [clothesMask, setClothesMask] = useState<{ person: HTMLImageElement; mask: ClothesMask } | null>(null);
+  const [torsoReach, setTorsoReach] = useState<TorsoReach | null>(null);
+  const fittedWaist = landmarkFit?.waistNarrowing ?? 0;
+  const waist = waistOverride ?? (stretchy ? fittedWaist : Math.min(0, fittedWaist));
   const waistPosition = waistPositionOverride ?? landmarkFit?.waistPosition ?? DEFAULT_WAIST_POSITION;
   const [showGrid, setShowGrid] = useState(false); //toggle grid visibility
   const [photoLayersOverride, setPhotoLayersOverride] = useState<boolean | null>(null);
   const person = personAsset?.image ?? null;
   const garment = garmentAsset?.image ?? null;
-  // The part-by-part swap (photoGarmentSwap): the person's clothes taken off and the garment's parts put on the
-  // matching parts of the body, for the person and garment it was made from
-  // (Two ways: fitted to the body, or the garment as it is, only placed and sized)
-  const [swap, setSwap] = useState<{ person: HTMLImageElement; garment: HTMLImageElement; fit: boolean; status: "working" | "done" | "failed"; url?: string; error?: string } | null>(null);
-  const currentSwap = swap && swap.person === person && swap.garment === garment ? swap : null;
-  const runSwap = (fit: boolean) => {
-    if (!person || !garment || currentSwap?.status === "working") return;
-    const request = { person, garment, fit };
-    setSwap({ ...request, status: "working" });
-    const same = (s: typeof swap) => s?.person === person && s.garment === garment && s.fit === fit;
-    void swapGarmentOnPhoto(toParseCanvas(person), garment.src, { fit })
-      .then(({ canvas, report }) => {
-        console.info("[Swap part by part]", fit ? "fit" : "as is", report);
-        setSwap((s) => (same(s) ? { ...request, status: "done", url: canvas.toDataURL("image/jpeg", 0.92) } : s));
+  // Measurements estimated from the person photo and the height entered (remembered on this device)
+  const [heightCm, setHeightCm] = useState(() => (typeof window === "undefined" ? "" : window.localStorage.getItem("tryon-height-cm") ?? ""));
+  const [measured, setMeasured] = useState<{ person: HTMLImageElement; height: number; result: BodyMeasurements | { error: string } } | null>(null);
+  const height = Number(heightCm);
+  const currentMeasured = measured && measured.person === person && measured.height === height ? measured.result : null;
+  useEffect(() => {
+    if (!person || !height) return;
+    let cancelled = false;
+    void getPersonPhotoSource(person)
+      .then((source) => source.person)
+      .then((parse) => {
+        if (!cancelled) setMeasured({ person, height, result: measureBody(parse, height) });
       })
-      .catch((error) => {
-        console.warn("[Swap part by part] failed", error);
-        setSwap((s) => (same(s) ? { ...request, status: "failed", error: error instanceof Error ? error.message : String(error) } : s));
+      .catch(() => {
+        if (!cancelled) setMeasured({ person, height, result: { error: "Your body couldn't be found in this photo." } });
       });
+    return () => { cancelled = true; };
+  }, [person, height]);
+  useEffect(() => {
+    if (!person) return;
+    let cancelled = false;
+    void getPersonPhotoSource(person)
+      .then((source) => source.person)
+      .then((parse) => {
+        if (cancelled) return;
+        setClothesMask({ person, mask: bodyMaskOf(parse) });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [person]);
+  const ownClothes = clothesMask && clothesMask.person === person ? clothesMask.mask : null;
+  // The pose the garment was last fitted to, checked against the wearer's silhouette
+  const [fittedPose, setFittedPose] = useState<ReturnType<typeof parsePersonLandmarkJson> | null>(null);
+  // (An arm painted with the garment's arm fabric (see sleeveOnArm): the garment's own sleeve on that side taken
+  // away, its fabric being on the arm now)
+  const armPainted = (side: SleeveSide) => Boolean(
+    sleevesOnArms && ownClothes && measurements?.mask && fittedPose?.shoulders[side] &&
+    (fittedPose.elbows?.[side] || fittedPose.wrists?.[side]),
+  );
+  const hideLeftSleeve = Boolean(landmarkFit?.hiddenSleeves.left && sleeveStrength > 0) || armPainted("left");
+  const hideRightSleeve = Boolean(landmarkFit?.hiddenSleeves.right && sleeveStrength > 0) || armPainted("right");
+  // A waist measurement the person knows, if they give one: it sets the scale (and the other measurements)
+  const [knownWaist, setKnownWaist] = useState(() => (typeof window === "undefined" ? "" : window.localStorage.getItem("tryon-waist") ?? ""));
+  const [waistUnit, setWaistUnit] = useState<"in" | "cm">(() => (typeof window !== "undefined" && window.localStorage.getItem("tryon-waist-unit") === "cm" ? "cm" : "in"));
+  const knownWaistCm = Number(knownWaist) * (waistUnit === "in" ? 2.54 : 1);
+  const shownMeasured = currentMeasured && !("error" in currentMeasured) && knownWaistCm > 0
+    ? withKnownWaist(currentMeasured, knownWaistCm)
+    : currentMeasured;
+  const changeKnownWaist = (value: string, unit: "in" | "cm") => {
+    setKnownWaist(value);
+    setWaistUnit(unit);
+    window.localStorage.setItem("tryon-waist", value);
+    window.localStorage.setItem("tryon-waist-unit", unit);
+  };
+  const changeHeight = (value: string) => {
+    setHeightCm(value);
+    window.localStorage.setItem("tryon-height-cm", value);
   };
   const canShowPhotoLayers = person !== null && garment !== null && !rendererError;
   //calculate the dimensions of the displayed person img
@@ -333,11 +402,13 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     setShoulderJsonError(null);
     try {
       const result = await detectPersonForFit(person);
+      // (The wearer's silhouette, to check the pose against: the person parse, made once for the photo)
+      const body = await getPersonPhotoSource(person).then((source) => source.person).then(bodyMaskOf).catch(() => null);
       if (request !== shoulderJsonRequestRef.current || photoRequest !== imageRequestsRef.current.person) return;
       clearShirtLengthFit();
       setShoulderJson({ data: result.landmarks, name: "Detected from this person photo" });
       if (garmentRequest === imageRequestsRef.current.garment && maskRequest === maskRequestRef.current) {
-        fitLandmarks(result.landmarks);
+        fitLandmarks(result.landmarks, body);
       }
     } catch (error) {
       if (request === shoulderJsonRequestRef.current) {
@@ -379,7 +450,8 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     image.crossOrigin = "anonymous";
     image.onload = () => {
       if (cancelled || request !== imageRequestsRef.current.garment) return;
-      replaceGarment({ image, name: "Design from Studio", request }, false);
+      // (A garment extracted here, its parts found: the parts window opens for any correcting, while it's fitted)
+      replaceGarment({ image, name: "Design from Studio", request }, Boolean(partMaskSrc) && !studioGarment);
       if (partMaskSrc) void handleGarmentMaskSaved(partMaskSrc);
     };
     image.onerror = () => {
@@ -415,28 +487,126 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     setSleeveSpread(DEFAULT_SLEEVE_SPREAD);
   };
 
-  const fitLandmarks = (targets: ReturnType<typeof parsePersonLandmarkJson>) => {
+  const fitLandmarks = (detected: ReturnType<typeof parsePersonLandmarkJson>, body: BodyMask | null = ownClothes) => {
     if (!person || !garment || isAnalyzingMask) return;
+    // (Shoulders and elbows checked against the wearer's silhouette)
+    const targets = body ? withSilhouette(detected, body) : detected;
+    setFittedPose(targets);
+    // (Body points cropped or uncertain still fit the garment, as well as they can: said, not stopped at)
     if (targets.clamped || (targets.confidence !== null && targets.confidence < 0.3)) {
-      setShoulderJsonError("These body points are cropped or low-confidence. Detect again using a clearer photo, or import reliable matching JSON.");
-      return;
+      setShoulderJsonError("Some body points are cropped or uncertain, so the fit may be rough: a clearer, front-facing photo fits better. You can adjust it under Advanced.");
     }
     // The detector gives us targets on the person. The saved garment regions give us the fabric to move.
     const fit = getLandmarkShirtFit(targets, { width: W, height: H }, {
       width: garment.naturalWidth, height: garment.naturalHeight,
       shoulders: shirtShoulders, bust: measurements?.anchors.bust, rows: torsoRows, sleeves: measurements?.sleeves,
+      // (Only for the garment it was found for)
+      hemOnBody: selectedImageSrc && garment.src === selectedImageSrc ? hemOnBody : null,
     });
     resetWarp();
+    // (A dress's skirt drawn in to hang from the waist, when the fit measured one)
+    if (fit.hem !== undefined) setHem(fit.hem);
+    // (A flat-laid garment's shoulders drooped like a body's)
+    if (fit.slope) setSlope(fit.slope);
     setLengthWarp(fit.lengthWarp);
     setLandmarkFit(fit);
+    // How far the wearer's torso reaches either side: their shoulders' edges, or their hips (the joints, inside
+    // the hips' width) if wider, a little beyond
+    const edges = targets.shoulderEdges?.left && targets.shoulderEdges?.right ? targets.shoulderEdges : targets.shoulders;
+    const hipHalf = targets.hips.left && targets.hips.right ? Math.abs(targets.hips.right.x - targets.hips.left.x) * W * 0.8 : 0;
+    setTorsoReach({
+      centerX: (targets.shoulders.left.x + targets.shoulders.right.x) / 2 * W,
+      halfWidth: Math.max(Math.abs(edges.right!.x - edges.left!.x) * W / 2, hipHalf) * 1.05,
+    });
     applyPlacement(fit.placement);
   };
+
+  // The garment's arm parts moved onto the wearer's arms, as they are (see sleeveOnArm)
+  useEffect(() => {
+    const canvas = sleeveCanvasRef.current;
+    const context = canvas?.getContext("2d", { willReadFrequently: true });
+    if (!canvas || !context) return;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const mask = measurements?.mask, pose = fittedPose;
+    if (!sleevesOnArms || !person || !garment || !mask || !pose || !ownClothes || !garment.naturalWidth) return;
+    const layer = document.createElement("canvas");
+    layer.width = garment.naturalWidth;
+    layer.height = garment.naturalHeight;
+    const garmentContext = layer.getContext("2d", { willReadFrequently: true });
+    if (!garmentContext) return;
+    garmentContext.drawImage(garment, 0, 0);
+    const garmentPixels: Pixels = garmentContext.getImageData(0, 0, layer.width, layer.height);
+    const out = context.createImageData(W, H);
+    const toPhoto = (p: { x: number; y: number } | null | undefined) => (p ? { x: p.x * W, y: p.y * H } : null);
+    // (Photo pixels for each of the garment's: its fitted size)
+    const size = scale * W / garment.naturalWidth;
+    // (The arm marks painted on each side, measured as a sleeve or not: a drape too; an arm on a side with none,
+    // a one-shoulder dress's bare side, gets the other side's, mirrored: all the wearer's arms are covered)
+    const garmentMask = { width: mask.width, height: mask.height, data: mask.data };
+    // (Its sides split at its lower half's middle: a one-shoulder dress's shoulders can't say where its middle is)
+    const lower = measurements.rows.slice(Math.floor(measurements.rows.length / 2)).map((row) => row.centerX).sort((a, b) => a - b);
+    const middle = lower.length ? lower[Math.floor(lower.length / 2)] : garment.naturalWidth / 2;
+    const own = {
+      left: sleevePiece(garmentPixels, garmentMask, "left", middle, measurements.sleeves?.left),
+      right: sleevePiece(garmentPixels, garmentMask, "right", middle, measurements.sleeves?.right),
+    };
+    // (A point of the garment where the fitted garment puts it in the photo)
+    const angle = rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+    const onPhoto = (p: { x: number; y: number }) => {
+      const vx = p.x / garment.naturalWidth - 0.5, vy = garment.naturalHeight / garment.naturalWidth / 2 - p.y / garment.naturalWidth;
+      return { x: x * W + scale * W * (vx * cos + vy * sin), y: y * H + scale * W * (vx * sin - vy * cos) };
+    };
+    // (Each sleeve's seam where it is on the fitted garment, so it stays joined to it; a mirrored sleeve's the
+    // other's, mirrored about the wearer's shoulders)
+    const seams = { left: own.left?.seam ? onPhoto(own.left.seam) : null, right: own.right?.seam ? onPhoto(own.right.seam) : null };
+    let painted = 0;
+    for (const side of SLEEVE_SIDES) {
+      const otherSide = side === "left" ? "right" : "left";
+      const other = own[otherSide];
+      const piece = own[side] ?? (other && mirrored(other));
+      const shoulder = toPhoto(pose.shoulders[side]), otherShoulder = toPhoto(pose.shoulders[otherSide]);
+      if (!piece || !shoulder) continue;
+      const otherSeam = seams[otherSide];
+      const start = seams[side] ?? (otherSeam && otherShoulder
+        ? { x: shoulder.x - (otherSeam.x - otherShoulder.x), y: shoulder.y + (otherSeam.y - otherShoulder.y) }
+        : shoulder);
+      const elbow = toPhoto(pose.elbows?.[side]);
+      let wrist = toPhoto(pose.wrists?.[side]);
+      // (A drape much longer than the arm hangs from its seam as it does on the garment, unbent, not along a
+      // forearm crossed in front)
+      const armLength = elbow && wrist ? Math.hypot(elbow.x - shoulder.x, elbow.y - shoulder.y) + Math.hypot(wrist.x - elbow.x, wrist.y - elbow.y) : 0;
+      const sleeveLength = Math.hypot(piece.end.x - piece.start.x, piece.end.y - piece.start.y) * size;
+      const hangs = Boolean(armLength && sleeveLength > armLength * HANGING_SLEEVE);
+      if (hangs) {
+        // (Its own line, turned as the fitted garment is)
+        const dx = (piece.end.x - piece.start.x) * size, dy = (piece.end.y - piece.start.y) * size;
+        wrist = { x: start.x + dx * cos - dy * sin, y: start.y + dx * sin + dy * cos };
+      }
+      painted += paintSleeveAlongArm(out, { shoulder: start, elbow: hangs ? null : elbow, wrist }, piece, size);
+    }
+    if (painted) context.putImageData(out, 0, 0);
+  }, [sleevesOnArms, person, garment, measurements, fittedPose, ownClothes, x, y, scale, rotation, W, H]);
 
   const autoAlign = () => {
     if (!person || !garment || isAnalyzingMask || isDetecting) return;
     if (landmarks) return fitLandmarks(landmarks);
     void detectAndFit();
   };
+
+  // Detect and fit runs by itself, as if clicked, once a person photo and a garment are loaded (and the
+  // garment's regions measured, when it has a mask): once for each photo, garment and measurement, so slider
+  // changes made after it stay until one of them changes
+  const autoAlignRef = useRef(autoAlign);
+  autoAlignRef.current = autoAlign;
+  const autoFittedRef = useRef<{ person: HTMLImageElement; garment: HTMLImageElement; measurements: GarmentMeasurements | null } | null>(null);
+  const awaitingMeasurements = Boolean(partMaskSrc) && !measurements && !maskAnalysisError;
+  useEffect(() => {
+    if (!person || !garment || isAnalyzingMask || isDetecting || awaitingMeasurements) return;
+    const last = autoFittedRef.current;
+    if (last?.person === person && last.garment === garment && last.measurements === measurements) return;
+    autoFittedRef.current = { person, garment, measurements };
+    autoAlignRef.current();
+  }, [person, garment, measurements, isAnalyzingMask, isDetecting, awaitingMeasurements]);
 
   //build the 3D scene whenever a new photo or garment is loaded
   useEffect(() => {
@@ -608,6 +778,7 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
         waistPosition,
         torsoCenter,
         lengthScale: lengthWarp.scale,
+        lengthScaleAbove: lengthWarp.scaleAbove,
         lengthAnchor,
         lengthAnchorSlope: lengthWarp.anchor?.shoulderLineSlope,
         bodyWeight: bodyWeights?.[i],
@@ -621,6 +792,26 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     }
     const triangles = geometry.index?.array;
     if (triangles) keepWarpTrianglesOpen(original, torsoVertices, triangles);
+    // The body widened over the wearer's own clothes
+    // (A drape hanging over an arm (an arm part much longer than the arm): part of the body here, its side
+    // stretched out over the wearer's arm, to their elbow)
+    const hangingSide: SleeveSide | null = landmarkFit?.rightSleeve?.hangs ? "right" : landmarkFit?.leftSleeve?.hangs ? "left" : null;
+    if (coverOwn && ownClothes && torsoReach && parts && landmarkFit) {
+      const sideOf = (i: number) => ((original[i * 3] + 0.5) * garmentWidth < shirtCenterX ? "left" : "right");
+      const isBody = (i: number) => parts[i] === "body" || (hangingSide !== null && parts[i] === "arm" && sideOf(i) === hangingSide);
+      const hiddenSide = hangingSide ?? landmarkFit.hiddenShoulder ?? null;
+      const pose = fittedPose ?? landmarks;
+      const elbow = hiddenSide ? pose?.elbows?.[hiddenSide] : null;
+      const shoulderEdge = hiddenSide ? (pose?.shoulderEdges?.[hiddenSide] ?? pose?.shoulders?.[hiddenSide]) : null;
+      // (Out to the arm's outer side: past its elbow and shoulder by an arm's half width)
+      const armHalf = torsoReach.halfWidth * 0.25;
+      const outer = [elbow, shoulderEdge].filter((p): p is { x: number; y: number } => Boolean(p)).map((p) => p.x * W);
+      const sideReach = !hiddenSide || !outer.length ? {}
+        : hiddenSide === "left" ? { left: Math.min(...outer) - armHalf } : { right: Math.max(...outer) + armHalf };
+      const covered = coverClothes(torsoVertices, isBody, columns, { x, y, scale, rotation }, { width: W, height: H }, ownClothes, torsoReach, hiddenSide, sideReach);
+      torsoVertices.set(covered);
+      if (triangles) keepWarpTrianglesOpen(original, torsoVertices, triangles);
+    }
 
     // Fit each sleeve separately. A hard bend on one arm should not pull the other cuff away.
     let finalVertices = torsoVertices;
@@ -634,7 +825,8 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
       const imageSize = { width: garmentWidth, height: garment.naturalHeight };
       for (const side of SLEEVE_SIDES) {
         const sleeve = side === "left" ? landmarkFit.leftSleeve : landmarkFit.rightSleeve;
-        if (!sleeve) continue;
+        // (A hanging drape isn't bent along the arm)
+        if (!sleeve || sleeve.hangs) continue;
         const strength = sleeveStrengthOverride ?? (sleeve.followsWrist ? 1 : DEFAULT_SLEEVE_STRENGTH);
         const separate = separateSleevesRef.current[side];
         if (separate) {
@@ -673,7 +865,7 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     //show grid lines if the checkbox is checked, otherwise hide them
     mesh.material.wireframe = showGrid;
     renderRef.current();
-  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveStrengthOverride, sleeveSpread, showGrid, person, garment, measurements, landmarkFit, followsWrist, hideLeftSleeve, hideRightSleeve, shirtCenterX, W, H]);
+  }, [waist, waistPosition, lengthWarp, hem, slope, sleeveStrength, sleeveStrengthOverride, sleeveSpread, showGrid, person, garment, measurements, landmarkFit, followsWrist, hideLeftSleeve, hideRightSleeve, shirtCenterX, W, H, coverOwn, ownClothes, torsoReach, landmarks, fittedPose, x, y, scale, rotation]);
 
   //helper function to create a slider input with a label
   // An image with large transparent margins can need a fit outside the
@@ -686,94 +878,162 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
     </label>
   );
 
+  // Card styles for the steps
+  const card: CSSProperties = { margin: "0 0 12px", padding: 14, border: "1px solid #e5ddd0", borderRadius: 10, background: "#fff" };
+  const cardTitle: CSSProperties = { fontSize: 16, fontWeight: 700, margin: "0 0 6px" };
+  const note: CSSProperties = { margin: "4px 0 0", fontSize: 13, color: "#475569" };
   return (
-    <div style={{ padding: 20, maxWidth: 640, margin: "0 auto" }}>
+    <div style={{ padding: embedded ? 0 : 20, maxWidth: 1120, margin: "0 auto" }}>
       {!embedded && <Link href="/studio">← Back to Studio</Link>}
-      <h2 style={{ fontSize: 28, fontWeight: 700, marginTop: 16 }}>Photo try-on</h2>
-      <ol style={{ margin: "12px 0", paddingLeft: 24, listStyle: "decimal" }}>
-        <li>Upload a person photo with shoulders and hips visible.</li>
-        <li>Upload a garment cutout, review its painted regions, and choose Use Garment Mask.</li>
-        <li>Choose Detect and fit shirt. Check the body points and refine the sliders.</li>
-      </ol>
-      <p>Use a transparent garment PNG for a clean overlay. JSON import is optional. Detection runs in your browser; the first model load can take a minute.</p>
+      <h2 style={{ fontSize: 26, fontWeight: 700, margin: "8px 0 4px" }}>Photo try-on</h2>
+      <p style={{ margin: "0 0 14px", color: "#475569" }}>Choose your photo and a garment: it&apos;s fitted to your body automatically. Everything runs in your browser; the first load can take a minute.</p>
       {uploadError && <p role="alert" style={{ color: "#b91c1c" }}>{uploadError}</p>}
-      <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
-      {isDetecting && <p role="status">Finding shoulders, hips, waist and visible arm joints. Please wait for the body models to load.</p>}
-      <FilePicker
-        label="Choose landmark JSON for this photo"
-        accept=".json,application/json"
-        loadedName={shoulderJson?.name}
-        disabled={!person}
-        onSelect={loadShoulderJson}
-      />
-      {landmarks && <p role="status">Body points ready. {landmarks.confidence === null ? "Confidence not supplied." : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
-        {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
-      {shoulderJsonError && <p role="alert" style={{ color: "#b91c1c" }}>{shoulderJsonError}</p>}
-      {studioGarment
-        ? <p role="status">Using your garment from the studio.</p>
-        : <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => (onGarmentFile ? onGarmentFile(file) : load(file, "garment"))} />}
-
-      {/* OPEN GARMENT EDITOR */}
-      {garment && (
-        <button style={buttonStyle} onClick={() => setShowPartPainter(true)}>
-          Edit Garment Regions
-        </button>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(320px,440px)_1fr]">
+        <div>
+          <section aria-label="Your photo" style={card}>
+            <h3 style={cardTitle}>1. Your photo</h3>
+            <FilePicker label="Choose person photo" accept={imageTypes} loadedName={personAsset?.name} onSelect={(file) => load(file, "person")} />
+            <p style={note}>Front-facing, shoulders and hips showing; head to feet is best.</p>
+            {isDetecting && <p role="status" style={note}>Finding your shoulders, hips and arms…</p>}
+            {landmarks && <p role="status" style={note}>Body found. {landmarks.confidence === null ? "" : `Shoulder confidence: ${Math.round(landmarks.confidence * 100)}%.`}
+              {landmarks.clamped && " Warning: a shoulder was outside the image."}</p>}
+            {shoulderJsonError && <p role="alert" style={{ ...note, color: "#b91c1c" }}>{shoulderJsonError}</p>}
+          </section>
+          <section aria-label="The garment" style={card}>
+            <h3 style={cardTitle}>2. The garment</h3>
+            {studioGarment
+              ? <p role="status">Using your garment from the studio.</p>
+              : <FilePicker label="Choose garment image" accept={imageTypes} loadedName={garmentAsset?.name} onSelect={(file) => (onGarmentFile ? onGarmentFile(file) : load(file, "garment"))} />}
+            {extraction}
+            {garment && (
+              <label style={{ display: "block", marginTop: 8 }}>
+                <input type="checkbox" checked={stretchy} onChange={(event) => { setStretchy(event.target.checked); setWaist(null); }} />
+                {" "}Stretchy or elastic fabric <span style={{ color: "#64748b", fontSize: 13 }}>(fits in at your waist)</span>
+              </label>
+            )}
+            {garment && (
+              <label style={{ display: "block", marginTop: 4 }}>
+                <input type="checkbox" checked={coverOwn} onChange={(event) => setCoverOwn(event.target.checked)} />
+                {" "}Cover my own clothes <span style={{ color: "#64748b", fontSize: 13 }}>(widens the garment to hide them)</span>
+              </label>
+            )}
+            {garment && measurements && (
+              <label style={{ display: "block", marginTop: 4 }}>
+                <input type="checkbox" checked={sleevesOnArms} onChange={(event) => setSleevesOnArms(event.target.checked)} />
+                {" "}Sleeves on my arms <span style={{ color: "#64748b", fontSize: 13 }}>(the garment&apos;s sleeves moved onto both my arms, as they are)</span>
+              </label>
+            )}
+            {isAnalyzingMask && <p role="status" style={note}>Measuring the garment…</p>}
+            {maskAnalysisError && <p role="alert" style={{ ...note, color: "#b91c1c" }}>{maskAnalysisError}</p>}
+            {measurements && torsoRows.length === 0 && !showPartPainter && (
+              <p role="alert" style={note}>The garment has no usable Body region. Open Advanced, choose Edit Garment Regions, mark the main garment as Body, and choose Use Garment Mask.</p>
+            )}
+          </section>
+      {person && (
+        <section aria-label="Your measurements" style={card}>
+          <h3 style={cardTitle}>3. Your measurements <span style={{ fontWeight: 400, color: "#64748b" }}>(optional)</span></h3>
+          <label>
+            Your height (cm){" "}
+            <input type="number" inputMode="numeric" min={100} max={230} value={heightCm} onChange={(event) => changeHeight(event.target.value)}
+              style={{ width: 90, padding: "4px 6px", border: "1px solid #c9bfae", borderRadius: 4 }} />
+          </label>{" "}
+          <label style={{ display: "inline-block", marginTop: 6 }}>
+            Your waist, if you know it{" "}
+            <input type="number" inputMode="decimal" min={0} value={knownWaist} onChange={(event) => changeKnownWaist(event.target.value, waistUnit)}
+              style={{ width: 70, padding: "4px 6px", border: "1px solid #c9bfae", borderRadius: 4 }} />
+          </label>{" "}
+          <select aria-label="Waist unit" value={waistUnit} onChange={(event) => changeKnownWaist(knownWaist, event.target.value === "cm" ? "cm" : "in")}
+            style={{ padding: "4px 6px", border: "1px solid #c9bfae", borderRadius: 4 }}>
+            <option value="in">in</option>
+            <option value="cm">cm</option>
+          </select>
+          {!height && <p style={{ margin: "6px 0 0" }}>Enter your height to estimate your shoulder, bust, waist and hip measurements from a front-facing photo (best head to feet; long clothes over the feet are fine).</p>}
+          {height > 0 && !currentMeasured && <p role="status" style={{ margin: "6px 0 0" }}>Measuring…</p>}
+          {shownMeasured && "error" in shownMeasured && <p role="alert" style={{ margin: "6px 0 0", color: "#b91c1c" }}>{shownMeasured.error}</p>}
+          {shownMeasured && !("error" in shownMeasured) && (
+            <>
+              <table data-testid="body-measurements" style={{ margin: "8px 0", borderCollapse: "collapse" }}>
+                <tbody>
+                  {([["Shoulder width", shownMeasured.shoulder], ["Bust", shownMeasured.bust], ["Waist", shownMeasured.waist], ["Hips", shownMeasured.hips]] as const).map(([name, cm]) => (
+                    <tr key={name}>
+                      <td style={{ padding: "2px 16px 2px 0" }}>{name}</td>
+                      <td style={{ padding: "2px 0", fontWeight: 600 }}>{Math.round(cm)} cm ({(cm / 2.54).toFixed(1)} in)</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td style={{ padding: "2px 16px 2px 0" }}>Suggested size</td>
+                    <td style={{ padding: "2px 0", fontWeight: 600 }}>{shownMeasured.size}</td>
+                  </tr>
+                </tbody>
+              </table>
+              {shownMeasured.waistHidden && <p style={{ margin: "0 0 4px", fontSize: 13, color: "#475569" }}>Your waist is hidden by loose clothes, so it&apos;s estimated from your hips. Enter your waist above if you know it.</p>}
+              {knownWaistCm > 0 && <p style={{ margin: "0 0 4px", fontSize: 13, color: "#475569" }}>Scaled to the waist you entered, so your leg length doesn&apos;t matter: the others follow your body&apos;s proportions in the photo.</p>}
+              {shownMeasured.withoutFeet && !(knownWaistCm > 0) && <p style={{ margin: "0 0 4px", fontSize: 13, color: "#475569" }}>Your feet aren&apos;t in the photo, so its scale is estimated from your head to your hips: a few centimetres less accurate than a head-to-feet photo.</p>}
+              <p style={{ margin: 0, fontSize: 13, color: "#475569" }}>Estimates, usually within 3–5 cm: loose clothes, a turned body or a bent pose make them less accurate. The size is from a general women&apos;s chart; check the brand&apos;s own size guide.</p>
+            </>
+          )}
+        </section>
       )}
-      {isAnalyzingMask && <p role="status">Measuring garment regions…</p>}
-      {maskAnalysisError && <p role="alert" style={{ color: "#b91c1c" }}>{maskAnalysisError}</p>}
-      {measurements && torsoRows.length === 0 && !showPartPainter && (
-        <p role="alert">The saved mask has no usable Body region. Open Edit Garment Regions, mark the main garment as Body, and choose Use Garment Mask.</p>
-      )}
+          <details style={card}>
+            <summary style={{ ...cardTitle, margin: 0, cursor: "pointer" }}>Advanced: adjust the fit</summary>
+            <div style={{ marginTop: 10 }}>
+              <label style={{ display: "block", margin: "4px 0" }}>
+                <input type="checkbox" checked={showBodyPoints} disabled={!landmarks} onChange={(event) => setShowBodyPoints(event.target.checked)} /> Show body points
+              </label>
+              {garment && (
+                <button style={{ ...buttonStyle, margin: "6px 0" }} onClick={() => setShowPartPainter(true)}>
+                  Edit Garment Regions
+                </button>
+              )}
+              <FilePicker
+                label="Choose landmark JSON for this photo"
+                accept=".json,application/json"
+                loadedName={shoulderJson?.name}
+                disabled={!person}
+                onSelect={loadShoulderJson}
+              />
+              <fieldset disabled={!person || !garment || Boolean(rendererError)} style={{ border: 0, padding: 0, margin: "8px 0 0", opacity: !person || !garment || rendererError ? 0.5 : 1 }}>
+                {(!person || !garment) && <p style={note}>Load your photo and a garment to adjust the fit.</p>}
+                <h4 style={{ fontWeight: 700, margin: "8px 0 0" }}>Placement</h4>
+                {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
+                {slider("y", y, setY, 0, 1, 0.01, fittedPlacement?.y)}
+                {slider("size", scale, setScale, 0.1, 1.5, 0.01, fittedPlacement?.scale)}
+                {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5, fittedPlacement?.rotation)}
+                <h4 style={{ fontWeight: 700, margin: "8px 0 0" }}>Shape</h4>
 
-      <section aria-label="Image preview" style={{ margin: "20px 0" }}>
-        <h2 style={{ fontSize: 22, fontWeight: 700 }}>Preview</h2>
-        <label style={{ display: "block", margin: "8px 0" }}>
-          <input type="checkbox" checked={showBodyPoints} disabled={!landmarks} onChange={(event) => setShowBodyPoints(event.target.checked)} /> Show body landmarks
-        </label>
-        <p role="status" aria-live="polite">
-          Person: {person ? `${person.naturalWidth} × ${person.naturalHeight} px loaded` : "not loaded"}.
-          {" "}Garment: {garment ? `${garment.naturalWidth} × ${garment.naturalHeight} px loaded` : "not loaded"}.
-          {landmarks && " Detected body points loaded."}
-        </p>
-        <label style={{ display: "block", marginBottom: 8 }}>
-          <input
-            type="checkbox"
-            checked={canShowPhotoLayers && showPhotoLayers}
-            disabled={!canShowPhotoLayers}
-            aria-describedby={!canShowPhotoLayers && !rendererError ? "photo-layers-help" : undefined}
-            onChange={(event) => setPhotoLayersOverride(event.target.checked)}
-          />
-          {" "}Clean up original shirt and keep crossed arms in front
-        </label>
-        {!canShowPhotoLayers && !rendererError && (
-          <p id="photo-layers-help" style={{ margin: "0 0 8px" }}>
-            Upload a real person photo and load a garment to enable shirt cleanup and arm layering.
-          </p>
-        )}
-      {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
-      <div style={{ margin: "8px 0 16px" }}>
-        <strong style={{ display: "block", marginBottom: 6 }}>Swap part by part (realistic)</strong>
-        {([true, false] as const).map((fit) => (
-          <button
-            key={fit ? "fit" : "as-is"}
-            style={{ ...buttonStyle, marginRight: 8, outline: currentSwap?.fit === fit ? "3px solid #f59e0b" : undefined }}
-            onClick={() => runSwap(fit)}
-            disabled={!person || !garment || currentSwap?.status === "working"}
-          >
-            {currentSwap?.status === "working" && currentSwap.fit === fit ? "Swapping…" : fit ? "Fit to my body" : "As is"}
-          </button>
-        ))}
-        <p style={{ margin: "6px 0" }}>Finds the arms, neck and body in your photo and in the garment, takes your own clothes off and puts each part of the garment on the matching part of you. <b>Fit to my body</b> shapes the garment to your figure (and lets a twirled skirt hang); <b>As is</b> keeps the garment&apos;s own shape. Takes up to a minute.</p>
-        {currentSwap?.status === "failed" && <p role="alert" style={{ color: "#b91c1c" }}>Swap failed: {currentSwap.error}</p>}
-        {currentSwap?.status === "done" && currentSwap.url && (
-          <img data-testid="swap-result" src={currentSwap.url} alt="You wearing the garment, swapped part by part" style={{ display: "block", width: "100%", maxWidth: W, borderRadius: 8 }} />
-        )}
-      </div>
-      <div style={{ position: "relative", width: "100%", maxWidth: W, aspectRatio: person ? `${W} / ${H}` : undefined, minHeight: person ? undefined : 140, background: "#eee8e1", borderRadius: 8, overflow: "hidden" }}>
+                <h4>Warp</h4>
+                {(landmarkFit?.leftSleeve || landmarkFit?.rightSleeve) && (
+                  <>
+                    {slider("sleeve adjustment", sleeveStrength, setSleeveStrength, 0, 1, 0.05)}
+                    {slider("sleeve spread", sleeveSpread, setSleeveSpread, 0.55, 1, 0.05)}
+                    <p>Lower sleeve spread to narrow the sleeves. Sleeve adjustment controls how closely they follow the arms.</p>
+                  </>
+                )}
+                {slider(
+                  "length (1.00 = original)", lengthWarp.scale,
+                  (scale) => setLengthWarp((previous) => ({ ...previous, scale })),
+                  MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01,
+                )}
+                {slider("waist narrowing", waist, setWaist, -0.3, 0.5, 0.01)}
+                {slider("waist position", waistPosition, setWaistPosition, 0.25, 0.8, 0.01)}
+                {slider("hem width", hem, setHem, -0.85, 0.5, 0.01)}
+                {slider("shoulder slope", slope, setSlope, -0.1, 0.25, 0.01)}
+                <label style={{ display: "block", margin: "6px 0" }}>
+                  <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Show grid
+                </label>
+                <button style={buttonStyle} onClick={resetWarp}>Reset warp</button>
+              </fieldset>
+            </div>
+          </details>
+        </div>
+        <section aria-label="Image preview" className="lg:sticky lg:top-4">
+          <h3 style={{ ...cardTitle, fontSize: 18 }}>Preview</h3>
+          {rendererError && <p role="alert" style={{ color: "#b91c1c" }}>{rendererError}</p>}
+      <div style={{ position: "relative", width: person ? `min(100%, calc((100vh - 160px) * ${W / H}))` : "100%", maxWidth: W, aspectRatio: person ? `${W} / ${H}` : undefined, minHeight: person ? undefined : 320, background: "#eee8e1", borderRadius: 8, overflow: "hidden" }}>
         {person && <img src={person.src} alt="Person used as the fitting background" style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%" }} />}
         {!person && <div data-testid="empty-preview" style={{ padding: 20 }}>
           <strong>Your preview will appear here.</strong>
-          <p>Upload a person photo and garment above.</p>
+          <p>Choose your photo and a garment: the garment is fitted to you automatically.</p>
         </div>}
         {/* The cleaned photo sits behind the Three.js shirt. Real arms go above it. */}
         {showPhotoLayers && canShowPhotoLayers && (
@@ -782,68 +1042,56 @@ export default function PhotoGarmentTryOn({ embedded = false, selectedImageSrc, 
         <div data-testid="preview-canvas" ref={mountRef} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 2 }} />
         {showPhotoLayers && canShowPhotoLayers && (
           <PhotoTryOnLayer key={`arms-${person.src}`} photo={person} kind="arms"
-            coveredSleeves={sleeveStrength >= 0.85 ? coveredSleeves : undefined} />
+            coveredSleeves={sleeveStrength > 0 ? {
+              left: coveredSleeves.left || Boolean(landmarkFit?.leftSleeve?.coversForearm),
+              right: coveredSleeves.right || Boolean(landmarkFit?.rightSleeve?.coversForearm),
+            } : undefined} />
         )}
+        {/* The garment's arm parts on the wearer's arms, above the garment and their crossed arms */}
+        {person && <canvas ref={sleeveCanvasRef} width={W} height={H} aria-hidden="true"
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 4 }} />}
         {showBodyPoints && landmarks && <BodyLandmarkOverlay landmarks={landmarks} width={W} height={H} />}
       </div>
-      <fieldset disabled={!person || !garment || Boolean(rendererError)} style={{ border: 0, padding: 0, margin: "16px 0", opacity: !person || !garment || rendererError ? 0.5 : 1 }}>
-      <legend style={{ fontWeight: 700 }}>Placement and warp controls</legend>
-      {(!person || !garment) && <p>Load both images to enable these controls.</p>}
-      <h4>Placement</h4>
-      <button
-        style={buttonStyle}
-        onClick={autoAlign}
-        disabled={!person || !garment || isAnalyzingMask || isDetecting}
-      >
-        {isDetecting ? "Detecting…" : hasExtraLandmarks ? "Fit shirt to detected landmarks" : landmarks ? "Align to detected shoulders" : "Detect and fit shirt"}
-      </button>
+          <label style={{ display: "block", marginTop: 10 }}>
+            <input
+              type="checkbox"
+              checked={canShowPhotoLayers && showPhotoLayers}
+              disabled={!canShowPhotoLayers}
+              onChange={(event) => setPhotoLayersOverride(event.target.checked)}
+            />
+            {" "}Take off my own top and keep crossed arms in front
+          </label>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginTop: 10 }}>
+            <button
+              style={buttonStyle}
+              onClick={autoAlign}
+              disabled={!person || !garment || isAnalyzingMask || isDetecting}
+            >
+              {isDetecting ? "Fitting…" : "Fit again"}
+            </button>
+            {landmarkFit && (
+              <span role="status" style={{ fontSize: 13, color: "#475569" }}>{[
+                landmarkFit.usesShoulderEdges ? "Outer shoulders fitted" : "Shoulder joints fitted",
+                landmarkFit.usesHips ? "Hem fitted" : null,
+                landmarkFit.usesWaist ? "Waist fitted" : null,
+                landmarkFit.leftSleeve && sleeveStrength > 0 ? "Image-left sleeve fitted" : null,
+                landmarkFit.rightSleeve && sleeveStrength > 0 ? "Image-right sleeve fitted" : null,
+              ].filter(Boolean).join(". ")}.</span>
+            )}
+          </div>
       {hasExtraLandmarks && garment && !shirtShoulders && !isAnalyzingMask && (
-        <p>Save the garment regions to enable the torso and sleeve fit. Shoulder alignment is available now.</p>
-      )}
-      {landmarkFit && (
-        <p role="status">{[
-          landmarkFit.usesShoulderEdges ? "Outer shoulders fitted" : "Shoulder joints fitted",
-          landmarkFit.usesHips ? "Hem fitted" : null,
-          landmarkFit.usesWaist ? "Waist fitted" : null,
-          landmarkFit.leftSleeve && sleeveStrength > 0 ? "Image-left sleeve fitted" : null,
-          landmarkFit.rightSleeve && sleeveStrength > 0 ? "Image-right sleeve fitted" : null,
-        ].filter(Boolean).join(". ")}.</p>
+        <p style={note}>Save the garment regions to enable the torso and sleeve fit. Shoulder alignment is available now.</p>
       )}
        {landmarkFit?.lengthLimited && (
-        <p>The shirt hem fit uses the closest length inside the slider’s range.</p>
+        <p style={note}>The shirt hem fit uses the closest length inside the slider’s range.</p>
       )}
-      {slider("x", x, setX, 0, 1, 0.01, fittedPlacement?.x)}
-      {slider("y", y, setY, 0, 1, 0.01, fittedPlacement?.y)}
-      {slider("size", scale, setScale, 0.1, 1.5, 0.01, fittedPlacement?.scale)}
-      {slider("rotation (deg)", rotation, setRotation, -45, 45, 0.5, fittedPlacement?.rotation)}
-
-      <h4>Warp</h4>
-      {(landmarkFit?.leftSleeve || landmarkFit?.rightSleeve) && (
-        <>
-          {slider("sleeve adjustment", sleeveStrength, setSleeveStrength, 0, 1, 0.05)}
-          {slider("sleeve spread", sleeveSpread, setSleeveSpread, 0.55, 1, 0.05)}
-          <p>Lower sleeve spread to narrow the sleeves. Sleeve adjustment controls how closely they follow the arms.</p>
-        </>
-      )}
-      {slider(
-        "length (1.00 = original)", lengthWarp.scale,
-        (scale) => setLengthWarp((previous) => ({ ...previous, scale })),
-        MIN_GARMENT_LENGTH, MAX_GARMENT_LENGTH, 0.01,
-      )}
-      {slider("waist narrowing", waist, setWaist, -0.3, 0.5, 0.01)}
-      {slider("waist position", waistPosition, setWaistPosition, 0.25, 0.8, 0.01)}
-      {slider("hem width", hem, setHem, -0.3, 0.5, 0.01)}
-      {slider("shoulder slope", slope, setSlope, -0.1, 0.25, 0.01)}
-      <label style={{ display: "block", margin: "6px 0" }}>
-        <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Show grid
-      </label>
-      <button style={buttonStyle} onClick={resetWarp}>Reset warp</button>
-      </fieldset>
-      </section>
+        </section>
+      </div>
     {showPartPainter && garmentAsset && (
       <GarmentPartPainter
         key={garmentAsset.request}
         imageSrc={garmentAsset.image.src}
+        initialMaskSrc={partMaskSrc}
         onSave={handleGarmentMaskSaved}
         onContinue={() => setShowPartPainter(false)}
         onClose={() => setShowPartPainter(false)}

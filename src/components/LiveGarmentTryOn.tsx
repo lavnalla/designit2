@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import GarmentCutoutEditor from "./GarmentCutoutEditor";
 import GarmentPartPainter from "./GarmentPartPainter";
 import GarmentAnchorEditor from "./GarmentAnchorEditor";
@@ -25,13 +25,15 @@ function sameAspect(width: number, height: number, reference: { width: number; h
 function onPhone() { return typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches; }
 function clearCanvas(canvas: HTMLCanvasElement | null) { canvas?.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height); }
 
-export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile, studioGarment = false }: {
+export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webcam", partMaskSrc = null, onClose, onGarmentFile, studioGarment = false, extraction }: {
   selectedImageSrc?: string; inputSource?: "webcam" | "photo"; partMaskSrc?: string | null; onClose?: () => void;
   // The garment is the Studio's design, passed on: no garment picker, and the camera starts by itself
   studioGarment?: boolean;
   // When given, a garment image chosen here goes to it (the try-on page's garment extraction and back detection)
   // instead of straight into the fitting; the garment comes back through selectedImageSrc
   onGarmentFile?: (file: File) => void;
+  // The garment extraction (the try-on page's), shown under the garment picker
+  extraction?: ReactNode;
 }) {
   const [source, setSource] = useState<Source>(inputSource);
   const [kind, setKind] = useState<GarmentKind>("top");
@@ -382,6 +384,7 @@ export default function LiveGarmentTryOn({ selectedImageSrc, inputSource = "webc
           {!studioGarment && <label>Choose garment<input aria-label="Choose garment" className={input} type="file" accept={imageTypes} onChange={fileChange((file) => (onGarmentFile ? onGarmentFile(file) : void pickImage(file, "garment")))} /></label>}
         </div>
         <p className="my-2 text-sm">{studioGarment ? "Using your garment from the studio." : garment?.name ?? (selectedImageSrc ? "Using the selected Studio garment." : "No garment loaded.")}</p>
+        {extraction}
         <div className="flex flex-wrap items-center gap-3">
           <button className={action} type="button" disabled={!garmentSrc || preparing} onClick={() => setCutoutEditing(true)}>Correct cutout / restore fabric</button>
           <button className={action} type="button" disabled={!garmentSrc} onClick={() => setEditing(true)}>Edit garment regions</button>

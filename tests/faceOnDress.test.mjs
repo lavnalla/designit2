@@ -1,0 +1,114 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { hasPerson, headMask, headOnGarment, replaceModelHead } from "../src/lib/faceOnDress.ts";
+
+// A 100 x 100 photo of a person: hair rows 5-14, face rows 15-34 (x 40-59), neck skin rows 35-44 (x 45-54),
+// shoulders at row 45, clothes from row 45 down (x 20-79), skin of the arms beside them; the rest background
+function person({ face = [200, 150, 120], hair = [20, 20, 20], clothes = [0, 0, 200], skin = face, background = [240, 240, 240] } = {}) {
+  const width = 100, height = 100;
+  const human = new Uint8Array(width * height);
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let kind = 0, colour = background;
+      if (y >= 5 && y < 15 && x >= 38 && x < 62) { kind = 1; colour = hair; }
+      else if (y >= 15 && y < 35 && x >= 40 && x < 60) { kind = 3; colour = face; }
+      else if (y >= 35 && y < 45 && x >= 45 && x < 55) { kind = 2; colour = skin; }
+      else if (y >= 45 && x >= 20 && x < 80) { kind = 4; colour = clothes; }
+      else if (y >= 45 && ((x >= 12 && x < 20) || (x >= 80 && x < 88))) { kind = 2; colour = skin; }
+      human[y * width + x] = kind;
+      data.set([...colour, 255], (y * width + x) * 4);
+    }
+  }
+  const pose = [];
+  pose[2] = { x: 0.45, y: 0.22 }; pose[5] = { x: 0.55, y: 0.22 };
+  pose[11] = { x: 0.3, y: 0.45 }; pose[12] = { x: 0.7, y: 0.45 };
+  return { image: { width, height, data }, parse: { width, height, human, pose } };
+}
+// (The wearer's skin tone, within a few levels: the face's 140,90,60, a little darker on the body)
+const assertSkin = (image, x, y) => {
+  const [r, g, b] = colour(image, x, y);
+  assert.ok(Math.abs(r - 140) <= 10 && Math.abs(g - 90) <= 10 && Math.abs(b - 60) <= 10, `${r},${g},${b}`);
+};
+const colour = (image, x, y) => [...image.data.slice((y * image.width + x) * 4, (y * image.width + x) * 4 + 3)];
+
+test("the head is the hair, the face and the neck down to the shoulders, not the body or the arms", () => {
+  const { parse } = person();
+  const head = headMask(parse);
+  assert.equal(head[10 * 100 + 50], 1);
+  assert.equal(head[25 * 100 + 50], 1);
+  assert.equal(head[40 * 100 + 50], 1);
+  assert.equal(head[60 * 100 + 15], 0);
+  assert.equal(head[60 * 100 + 50], 0);
+  assert.ok(hasPerson(parse));
+});
+
+test("a model's head is replaced by the wearer's, the model's skin given the wearer's tone, the garment kept", () => {
+  const model = person({ face: [180, 130, 100], hair: [150, 100, 40], clothes: [200, 0, 0] });
+  const user = person({ face: [150, 100, 75], hair: [10, 10, 10], clothes: [0, 120, 0] });
+  const out = replaceModelHead(model.image, model.parse, user.image, user.parse);
+  // The wearer's face and hair where the model's were (the same place: the same eyes)
+  assert.deepEqual(colour(out, 50, 25), [150, 100, 75]);
+  assert.deepEqual(colour(out, 50, 10), [10, 10, 10]);
+  // The model's garment as it was; their arms in the wearer's tone
+  assert.deepEqual(colour(out, 50, 70), [200, 0, 0]);
+  assert.deepEqual(colour(out, 15, 70), [150, 100, 75]);
+});
+
+test("with no one in the garment's photo, the wearer's head goes above its neckline, its neck into it", () => {
+  const user = person({ face: [140, 90, 60] });
+  // A garment cut-out, 60 wide at its top (x 20-79), rows 10-89, blue; transparent around it
+  const garment = { width: 100, height: 100, data: new Uint8ClampedArray(100 * 100 * 4) };
+  for (let y = 10; y < 90; y++) for (let x = 20; x < 80; x++) garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
+  const out = headOnGarment(garment, user.image, user.parse);
+  assert.ok(out.height >= 100);
+  const above = out.height - 100;
+  // The garment as it was, moved down to make room; the face above it
+  assert.deepEqual(colour(out, 50, above + 50), [0, 0, 255]);
+  let faces = 0;
+  for (let y = 0; y < above + 10; y++) for (let x = 0; x < 100; x++) if (colour(out, x, y).join() === "140,90,60") faces++;
+  assert.ok(faces > 50, `${faces}`);
+});
+
+test("a model's long hair, taken for the garment over it, is taken away too", () => {
+  const model = person({ face: [180, 130, 100], hair: [30, 20, 15], clothes: [200, 0, 0] });
+  const user = person({ face: [150, 100, 75], hair: [10, 10, 10] });
+  // Hair hanging down from the head over the garment, x 58-63, rows 10-70, its colour, but parsed as clothes
+  for (let y = 10; y < 70; y++) for (let x = 60; x < 66; x++) {
+    model.parse.human[y * 100 + x] = 4;
+    model.image.data.set([30, 20, 15, 255], (y * 100 + x) * 4);
+  }
+  const out = replaceModelHead(model.image, model.parse, user.image, user.parse);
+  // Over the garment it's the garment's colour again
+  assert.deepEqual(colour(out, 64, 60), [200, 0, 0]);
+});
+
+test("on a garment with a neck opening, the wearer's shoulders go down into it and their skin fills it", () => {
+  const user = person({ face: [140, 90, 60] });
+  // A 100 x 100 garment, blue, with a see-through neck opening x 40-59 down to row 20
+  const garment = { width: 100, height: 100, data: new Uint8ClampedArray(100 * 100 * 4) };
+  for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) {
+    if (y < 20 && x >= 40 && x < 60) continue;
+    garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
+  }
+  const out = headOnGarment(garment, user.image, user.parse);
+  const above = out.height - 100;
+  // Down near the opening's bottom it's the wearer's skin, not white
+  assertSkin(out, 50, above + 16);
+  assert.deepEqual(colour(out, 20, above + 10), [0, 0, 255]);
+});
+
+test("a cut-out in the garment's torso shows the wearer's skin; the air beside its sleeves doesn't", () => {
+  const user = person({ face: [140, 90, 60] });
+  // A 100 x 100 garment, blue, with a see-through cut-out x 45-54, rows 50-59; nothing beside it below row 70
+  const garment = { width: 100, height: 100, data: new Uint8ClampedArray(100 * 100 * 4) };
+  for (let y = 0; y < 100; y++) for (let x = 0; x < 100; x++) {
+    if (y >= 50 && y < 60 && x >= 45 && x < 55) continue;
+    if (y >= 70 && (x < 15 || x >= 85)) continue;
+    garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
+  }
+  const out = headOnGarment(garment, user.image, user.parse);
+  const above = out.height - 100;
+  assertSkin(out, 50, above + 55);
+  assert.deepEqual(colour(out, 5, above + 80), [255, 255, 255]);
+});

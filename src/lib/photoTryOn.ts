@@ -84,6 +84,16 @@ const BACKDROP_UNIFORM = 0.7;
 const BACKDROP_DISTANCE = 7;
 // How strongly the creases and shadows of what the person wore carry into the new garment (1 = fully)
 const FOLD_STRENGTH = 0.7;
+// The new garment drawn in its photo's own colours and light, the person photo's lighting (the folds of what
+// they wore, the body's roundness) not put on it: a garment comes out the colour it is in its picture
+const KEEP_GARMENT_COLOURS = true;
+// The widest sliver closed between garment parts placed on their own, a share of the shoulder width
+const PART_SEAM_GAP = 0.04;
+// How far down a garment's torso (a share of its height) a sleeve's seam can start and still be its shoulder tip
+const SEAM_TIP_REACH = 0.4;
+// A sleeve's seam with the torso starting within this share of the torso's height from its top is a sleeve cut
+// in one with the shoulders (see sleevesFromNeck)
+const SLEEVE_FROM_NECK = 0.1;
 // Roundness shading of the garment over the body: darkest at the body's sides, this much below the middle
 const ROUNDNESS_DEPTH = 0.3;
 // The soft shadow a garment casts just beyond its edges onto the person: how dark, and how far (fraction of
@@ -727,6 +737,10 @@ function softenArmEdges(data: Uint8ClampedArray, width: number, height: number) 
 }
 
 /** Original photo pixels to draw over a garment where bare forearms and hands are visible. */
+/** A forearm crossed in front of the body has its wrist at least this share of the shoulders' width inside its
+ * own shoulder */
+const CROSSED_WRIST_IN = 0.25;
+
 export function getVisibleArmLayer(
   person: Pick<PhotoParse, "image" | "human" | "pose">,
   { torsoOnly = false, preserveCrossedArmEdges = false, coveredSleeves }: {
@@ -761,6 +775,10 @@ export function getVisibleArmLayer(
       const inward = dot(direction, acrossTorso) * (side === "left" ? 1 : -1);
       const alongTorso = Math.abs(dot(direction, body.down));
       if (inward < Math.max(radius, alongTorso / 2)) return [];
+      // ...and its wrist well inside its shoulder (crossed in front): a hanging arm angled in a little, its hand
+      // by the hip, is beside the body, behind the garment's drape or sleeve, not drawn over it
+      const wristIn = dot(sub(wrist, shoulder), acrossTorso) * (side === "left" ? 1 : -1);
+      if (wristIn < body.shoulderWidth * CROSSED_WRIST_IN) return [];
       // Check whether the forearm crosses the torso without using the torso outline to crop it.
       if (keepArmEdges && ![elbow, mid(elbow, wrist), wrist].some(torso.contains)) return [];
     }
@@ -1040,6 +1058,12 @@ function waistLine(mask: Uint8Array, w: number, h: number, body: Body | null): (
   return (_x, y) => y > waistY;
 }
 
+// Whether a pixel (RGBA bytes) could be skin or hair: warm or neutral, red at least as strong as blue (blue,
+// green or purple fabric isn't)
+function skinColoured(data: Uint8ClampedArray, p: number) {
+  return data[p * 4] >= data[p * 4 + 2];
+}
+
 // Splits a photo's garments into parts. On a person (body given), garment pixels must not be skin, face or
 // hair; on a product photo, pixels the colour of a plain backdrop are dropped.
 function extractParts(
@@ -1056,7 +1080,11 @@ function extractParts(
     : backdropMask(img, (p) => FAMILY_OF_CLASS[parse.fashion[p]] !== undefined || DETAIL_CLASSES.has(parse.fashion[p]));
   const keep = (p: number) => {
     const hc = parse.human[p];
-    if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN || hc === HUMAN_HAIR) return false;
+    // (On a garment picture, only what's the colour of skin or hair is: the body parser can take part of a cut-out,
+    // round the empty neck where a head would be, for a face)
+    if ((hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN || hc === HUMAN_HAIR) && (isPerson || skinColoured(parse.image.data, p))) {
+      return false;
+    }
     if (shirtOnly && hc === HUMAN_BACKGROUND) return false;
     return !backdrop?.[p];
   };
@@ -1115,9 +1143,12 @@ function extractParts(
   for (let p = 0; p < n; p += 1) {
     if (fam[p] < 0) continue;
     const family = FAMILIES[fam[p]];
-    if (shirtOnly && family !== "upper" && family !== "sleeve") continue;
+    // (Shirt only: a top and sleeves, and the top half of a one-piece outfit, a dress or a long kurta, worn
+    // over the torso; never what's worn below the waist)
+    if (shirtOnly && family !== "upper" && family !== "sleeve" && family !== "dress") continue;
     const x = p % w;
     const y = (p - x) / w;
+    if (shirtOnly && family === "dress" && dressBelow(x, y)) continue;
     switch (family) {
       case "upper":
         put("torso", family, p);
@@ -1846,7 +1877,7 @@ export function tryOnGarment(
   let garmentSkin = 0;
   for (let p = 0; p < gw * gh; p += 1) {
     const hc = garment.human[p];
-    if (hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN) garmentSkin += 1;
+    if ((hc === HUMAN_BODY_SKIN || hc === HUMAN_FACE_SKIN) && skinColoured(garment.image.data, p)) garmentSkin += 1;
   }
   const gBody = garmentSkin >= gw * gh * MIN_GARMENT_SKIN_FRACTION ? bodyFromPose(garment.pose, gw, gh) : null;
   // (Measured the same way as the person's, so the two widths compare like for like)
@@ -1889,7 +1920,28 @@ export function tryOnGarment(
   // size too. Without neck points (a garment closed at the neck, or a neck that can't be found), the shoulder
   // tips are lined up instead.
   const pTips = bodyShoulderPoints(body);
-  const gTips = gBody ? bodyShoulderPoints(gBody) : gTorso ? garmentShoulderPoints(gTorso, gw, gh) : null;
+  // A garment photo without a person in it: on a side with a sleeve, the shoulder tip is where the sleeve's seam
+  // with the torso starts (its top), when that's below the shape's estimate (the top of the torso can be a collar
+  // or the neck pushed up by a hanger, above where the shoulders are), within the top SEAM_TIP_REACH of the torso
+  function withSleeveSeams(tips: { left: Vec; right: Vec } | null) {
+    if (!tips || !gTorso) return tips;
+    let top = gh;
+    let bottom = -1;
+    for (let p = 0; p < gTorso.length; p += 1) {
+      if (!gTorso[p]) continue;
+      const y = Math.floor(p / gw);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    const lowest = top + (bottom - top) * SEAM_TIP_REACH;
+    const seam = (kind: "sleeveLeft" | "sleeveRight", tip: Vec) => {
+      const sleeve = gParts.find((part) => part.kind === kind);
+      const at = sleeve ? seamTop(sleeve.mask, gTorso, gw) : null;
+      return at && at.y > tip.y && at.y <= lowest ? at : tip;
+    };
+    return { left: seam("sleeveLeft", tips.left), right: seam("sleeveRight", tips.right) };
+  }
+  const gTips = gBody ? bodyShoulderPoints(gBody) : gTorso ? withSleeveSeams(garmentShoulderPoints(gTorso, gw, gh)) : null;
   const tipScale = gTips ? len(sub(pTips.right, pTips.left)) / len(sub(gTips.right, gTips.left)) : null;
   const pNeck = personNeckPoints(body, person.human, w, h);
   const gNeck = gTorsoAsShown ? garmentNeckPoints(gTorsoAsShown, gw, gh) : null;
@@ -1911,6 +1963,24 @@ export function tryOnGarment(
   // A garment with sleeves has its shoulder seams at the shoulder tips, so it's placed by those; one without
   // (a blouse, a tank top) stops short of the tips, so it's placed by its neck opening
   const gSleeved = gParts.some((p) => p.kind === "sleeveLeft" || p.kind === "sleeveRight");
+  // Sleeves cut in one with the shoulders (a cape's, a kimono's): on a garment photo without a person in it,
+  // sleeves whose seams with the torso start at its very top, beside the neck. They stay on the torso as in
+  // the photo (moved with it), not turned onto the arms: there's no shoulder seam for them to hinge at
+  const sleevesFromNeck = !gBody && gSleeved && gTorso && sleeveSeamsAtTop();
+  function sleeveSeamsAtTop() {
+    let top = gh;
+    let bottom = -1;
+    for (let p = 0; p < gTorso!.length; p += 1) {
+      if (!gTorso![p]) continue;
+      const y = Math.floor(p / gw);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    const seams = gParts
+      .filter((part) => part.kind === "sleeveLeft" || part.kind === "sleeveRight")
+      .map((part) => seamTop(part.mask, gTorso, gw));
+    return seams.length > 0 && seams.every((at) => at && at.y - top <= (bottom - top) * SLEEVE_FROM_NECK);
+  }
   if (pNeck && gNeck && !(gSleeved && gTips && tipScale)) {
     // Sized and placed so the garment's shoulders start where the person's do, at the neck (kept within
     // NECK_SCALE_RANGE of the shoulder tips' size, in case a neck was misread)
@@ -1967,9 +2037,10 @@ export function tryOnGarment(
   // body, a little in shade
   const garmentShade = new Float32Array(n);
 
-  // The garment's colours with its own lighting divided out (smooth shading only, so its print stays)
+  // The garment's colours: as in its photo (KEEP_GARMENT_COLOURS), or with its own lighting divided out (smooth
+  // shading only, so its print stays)
   const gAlbedo = G.rgb.slice();
-  for (const part of gParts) {
+  for (const part of KEEP_GARMENT_COLOURS ? [] : gParts) {
     const gShade = regionShading(G, part.mask, [Math.max(4, gShapes.get(part.kind)!.medianWidth * 0.08)]);
     for (let p = 0; p < gw * gh; p += 1) {
       if (!part.mask[p]) continue;
@@ -2004,7 +2075,7 @@ export function tryOnGarment(
   for (let p = 0; p < n; p += 1) {
     const folds = inAnyPart[p] ? 1 + FOLD_STRENGTH * (shade[p] - 1) : skinShade[p];
     const round = zones.inBody[p] ? 1 - ROUNDNESS_DEPTH + ROUNDNESS_DEPTH * zones.roundness[p] : 1 - ROUNDNESS_DEPTH * 0.6;
-    garmentShade[p] = folds * round;
+    garmentShade[p] = KEEP_GARMENT_COLOURS ? 1 : folds * round;
   }
 
   const torsoTransform =
@@ -2337,6 +2408,7 @@ export function tryOnGarment(
     const gShape = gShapes.get(kind);
     const gSleeve = gParts.find((p) => p.kind === kind);
     if (!gShape || !gSleeve) return null;
+    if (sleevesFromNeck && torsoTransform) return torsoTransform;
     const arm = kind === "sleeveLeft" ? body.arms.left : body.arms.right;
     const armDirection = unit(arm.elbow ? sub(arm.elbow, arm.shoulder) : body.down);
     if (!torsoTransform) return similarity(gShape.origin, gShape.axis, arm.shoulder, armDirection, scaleUpper);
@@ -2438,11 +2510,14 @@ export function tryOnGarment(
     const y = (p - x) / w;
     if (zones.inArm[p]) {
       // Except the top of the upper arm, by the shoulder, where the garment is: it's never in front of the
-      // garment (skin there is what the person's own neckline or strap left bare)
+      // garment (skin there is what the person's own neckline or strap left bare). Under a sleeve on that side,
+      // the whole upper arm, to the elbow: a loose (batwing) sleeve's fabric is joined to the body's, and the
+      // arm showing over it reads as a tear between them
       const arm = zones.area[p] === 1 ? body.arms.left : zones.area[p] === 2 ? body.arms.right : null;
       if (arm?.elbow && coverage[p] > 0.5) {
+        const sleeved = gKinds.has(zones.area[p] === 1 ? "sleeveLeft" : "sleeveRight");
         const upper = sub(arm.elbow, arm.shoulder);
-        if (dot(sub({ x, y }, arm.shoulder), upper) < 0.5 * dot(upper, upper)) return false;
+        if (dot(sub({ x, y }, arm.shoulder), upper) < (sleeved ? 1 : 0.5) * dot(upper, upper)) return false;
       }
       return true;
     }
@@ -2450,6 +2525,37 @@ export function tryOnGarment(
   });
   draw("sleeveLeft", sleeveTransform("sleeveLeft"));
   draw("sleeveRight", sleeveTransform("sleeveRight"));
+  // Parts placed each on its own (a sleeve, the torso) can leave a sliver between them over the person: a gap
+  // in a row no wider than PART_SEAM_GAP, garment on both sides, is closed with the fabric's colour from either
+  // side (a wider one, between a sleeve and the body, stays open)
+  {
+    const widest = Math.max(2, Math.round(sw * PART_SEAM_GAP));
+    const covered = (q: number) => coverage[q] > 0.5;
+    for (let y = 0; y < h; y += 1) {
+      const row = y * w;
+      let last = -1;
+      for (let x = 0; x < w; x += 1) {
+        if (!covered(row + x)) continue;
+        const gap = x - last - 1;
+        if (last >= 0 && gap > 0 && gap <= widest) {
+          let overPerson = true;
+          for (let g = last + 1; g < x && overPerson; g += 1) if (person.human[row + g] === HUMAN_BACKGROUND) overPerson = false;
+          if (overPerson) {
+            const a = (row + last) * 3;
+            const b = (row + x) * 3;
+            for (let g = last + 1; g < x; g += 1) {
+              const t = (g - last) / (x - last);
+              const q = row + g;
+              const k = 1 - coverage[q];
+              for (let c = 0; c < 3; c += 1) out[q * 3 + c] = (1 - k) * out[q * 3 + c] + k * (out[a + c] * (1 - t) + out[b + c] * t);
+              coverage[q] = 1;
+            }
+          }
+        }
+        last = x;
+      }
+    }
+  }
   // The garment's soft shadow on the person just beyond its edges
   const reach = Math.max(1, Math.round(sw * CONTACT_SHADOW_REACH));
   const nearGarment = boxSum(coverage, w, h, reach);

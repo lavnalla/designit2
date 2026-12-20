@@ -34,6 +34,10 @@ export type PersonLandmarks = ShoulderImage & {
   waist: OptionalPointPair;
   elbows: OptionalPointPair;
   wrists: OptionalPointPair;
+  // How far down the photo (0 to 1) the knees and ankles are, when both of each show (from the pose; absent
+  // from landmark JSON)
+  kneeY?: number | null;
+  ankleY?: number | null;
   confidence: number | null;
   clamped: boolean;
 };
@@ -330,6 +334,9 @@ type WarpOptions = {
   lengthScale?: number;
   lengthAnchor?: number;
   lengthAnchorSlope?: number;
+  // The length change above the anchor line, when it's not lengthScale (a halter's straps shortened, the
+  // dress below its bust left as it is)
+  lengthScaleAbove?: number;
   bodyWeight?: number;
   waistWeight?: number;
   waistFalloff?: "gaussian" | "torso";
@@ -350,6 +357,7 @@ export function warpGridVertex(
     lengthScale = 1,
     lengthAnchor = 0,
     lengthAnchorSlope = 0,
+    lengthScaleAbove,
     bodyWeight = 1,
     waistWeight = 1,
     waistFalloff = "gaussian",
@@ -371,7 +379,8 @@ export function warpGridVertex(
 
   // Length changes leave the anchor line fixed. It can follow tilted shoulders.
   const anchorY = (0.5 - lengthAnchor) * aspect - originalX * lengthAnchorSlope;
-  const lengthOffset = (originalY - anchorY) * (lengthScale - 1);
+  const scaleHere = lengthScaleAbove !== undefined && originalY > anchorY ? lengthScaleAbove : lengthScale;
+  const lengthOffset = (originalY - anchorY) * (scaleHere - 1);
   const x = (1 - bodyWeight) * originalX + bodyWeight * warpedX;
   const y = originalY + lengthOffset - shoulderOffset * shoulderWeight;
   return { x, y };

@@ -3,7 +3,7 @@
 // off part for part and each part of the new garment put on the matching part of the body. The number crunching
 // runs in a worker, kept between fits. Shared by the Studio's photo try-on and the older necklace/garment screen.
 
-import { parsePhoto, toParseCanvas } from "./photoTryOnParsing";
+import { PARSE_MAX_SIDE, parsePhoto } from "./photoTryOnParsing";
 import type { PhotoParse, RGBAImage, TryOnReport } from "./photoTryOn";
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -16,12 +16,32 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+// The garment picture at the size pictures are parsed at (PARSE_MAX_SIDE on its longer side), enlarged if it's
+// smaller: a small cut-out (the try-on page's extraction, 600-odd px) is read badly by the body parser and the
+// clothing model, which then take the garment's outline for a person; the Studio's render, that size, is read well
+function atParseSize(img: HTMLImageElement): HTMLCanvasElement {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  const fit = PARSE_MAX_SIDE / Math.max(1, iw, ih);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(iw * fit));
+  canvas.height = Math.max(1, Math.round(ih * fit));
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  return canvas;
+}
+
 // The garment picture's parse, kept for the garment it was made from (the webcam's live fit fits the same garment
 // over and over, and parsing it is half the work of each fit)
 let garmentParseCache: { src: string; parse: Promise<PhotoParse> } | null = null;
 export function parseGarment(garmentSrc: string): Promise<PhotoParse> {
   if (garmentParseCache?.src !== garmentSrc) {
-    const parse = loadImage(garmentSrc).then((img) => parsePhoto(toParseCanvas(img)));
+    const parse = loadImage(garmentSrc).then((img) => parsePhoto(atParseSize(img)));
     garmentParseCache = { src: garmentSrc, parse };
     parse.catch(() => {
       if (garmentParseCache?.parse === parse) garmentParseCache = null;
