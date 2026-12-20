@@ -106,12 +106,8 @@ const CENTRE_BAND = 0.5;
 const NECK_ROWS = 0.3;
 /** A loose garment's narrowest width below its sleeves is this much wider than the hips under it */
 const HIP_EASE = 1.25;
-/** Below the hips, their clothes are grown into pixels as near their colour as this (0 to 441), no further out
- * from their middle than this (a share of their shoulder joints' span) */
-const GROW_LIKE = 45;
-const GROW_REACH = 0.9;
-/** Their clothes are grown only from pixels this far inside them */
-const GROW_INSIDE = 4;
+/** Gaps across them up to this wide (a share of their shoulder joints' span) are taken for their clothes missed */
+const GAP_MOST = 0.8;
 /** On a one-shoulder dress, the chest drawn above its edge from this far above the shoulder joints (a share of
  * their span) */
 const CHEST_ABOVE = 0.1;
@@ -354,6 +350,53 @@ function pasteHead(
  * A photo of a model wearing the garment, with the wearer's head in place of the model's. target, user: the
  * photos' pixels (their parses' size); null when either face isn't found.
  */
+/** Room added at the top of a photo (its first pad rows) filled: the background's colours in the photo's top
+ * rows (not the model's neck or hair, nor what's been taken away), blurred across, carried up and blended in */
+function fillRoomAbove(out: Img, human: Uint8Array, holes: Uint8Array, pad: number, photoHeight: number) {
+  const { width, height } = out;
+  const target = { height: photoHeight };
+  // (Only the background there, not the model's neck or hair: a column with none takes its nearest one's)
+  const rows = Math.min(target.height, PAD_FROM_ROWS * 3), sums = new Float64Array(width * 3), counts = new Float64Array(width);
+  for (let y = pad; y < pad + rows; y++) {
+    for (let x = 0; x < width; x++) {
+      if (human[y * width + x] !== 0 || holes[y * width + x]) continue;
+      for (let c = 0; c < 3; c++) sums[x * 3 + c] += out.data[(y * width + x) * 4 + c];
+      counts[x]++;
+    }
+  }
+  let known = -1;
+  for (let x = 0; x < width; x++) if (counts[x]) { for (let c = 0; c < 3; c++) sums[x * 3 + c] /= counts[x]; known = x; }
+  if (known < 0) for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) sums[x * 3 + c] = out.data[(pad * width + x) * 4 + c];
+  else {
+    for (let x = 0; x < width; x++) {
+      if (counts[x]) continue;
+      let l = x - 1, r = x + 1;
+      while (l >= 0 && !counts[l]) l--;
+      while (r < width && !counts[r]) r++;
+      for (let c = 0; c < 3; c++) {
+        const a = l >= 0 ? sums[l * 3 + c] : sums[r * 3 + c], b = r < width ? sums[r * 3 + c] : a, t = l >= 0 && r < width ? (x - l) / (r - l) : 0;
+        sums[x * 3 + c] = a * (1 - t) + b * t;
+      }
+    }
+  }
+  const reach = Math.max(1, Math.round(width * PAD_BLUR)), row = new Uint8ClampedArray(width * 4);
+  for (let x = 0; x < width; x++) {
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let k = Math.max(0, x - reach); k <= Math.min(width - 1, x + reach); k++) { for (let c = 0; c < 3; c++) sum[c] += sums[k * 3 + c]; n++; }
+    row.set([sum[0] / n, sum[1] / n, sum[2] / n, 255], x * 4);
+  }
+  for (let y = 0; y < pad; y++) out.data.set(row, y * width * 4);
+  // (Blended into the photo over its first rows)
+  for (let y = pad; y < Math.min(height, pad + PAD_BLEND); y++) {
+    const t = (y - pad) / PAD_BLEND;
+    for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) {
+      const o = (y * width + x) * 4 + c;
+      out.data[o] = row[x * 4 + c] * (1 - t) + out.data[o] * t;
+    }
+  }
+}
+
 export function replaceModelHead(target: Img, targetParse: Parse, user: Img, userParse: Parse, nudge: Nudge = { x: 0, y: 0 }, size = 1): Img | null {
   const to = faceFrame(targetParse), from = faceFrame(userParse);
   if (!to || !from) return null;
@@ -411,8 +454,24 @@ export function replaceModelHead(target: Img, targetParse: Parse, user: Img, use
   // (Their neck alone, not the tops of their shoulders beside it, which could stick out over the model's sloping
   // shoulders; faded into the model's neck at its bottom)
   const fade = ul && ur ? { from: (ul.y + ur.y) / 2 - Math.hypot(ur.x - ul.x, ur.y - ul.y) * NECK_FADE, to: (ul.y + ur.y) / 2 } : undefined;
-  pasteHead(out, user, userParse, headMask(userParse, NECK_ALONE), scale, offset, (i) => targetParse.human[i] !== CLOTHES, fade);
-  return out;
+  // (Room at the top for the head, if it would go above the photo: her face cut off by its top)
+  const head = headMask(userParse, NECK_ALONE);
+  let headTop = -1;
+  for (let i = 0; i < head.length && headTop < 0; i++) if (head[i]) headTop = Math.floor(i / userParse.width);
+  const pad = headTop < 0 ? 0 : Math.max(0, Math.ceil(-(offset.y + headTop * scale)) + 8);
+  if (pad === 0) {
+    pasteHead(out, user, userParse, head, scale, offset, (i) => targetParse.human[i] !== CLOTHES, fade);
+    return out;
+  }
+  const { width } = target, height = target.height + pad;
+  const room: Img = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+  room.data.set(out.data, pad * width * 4);
+  const human = new Uint8Array(width * height), around = new Uint8Array(width * height);
+  human.set(targetParse.human, pad * width);
+  around.set(holes, pad * width);
+  fillRoomAbove(room, human, around, pad, target.height);
+  pasteHead(room, user, userParse, head, scale, { x: offset.x, y: offset.y + pad }, (i) => human[i] !== CLOTHES, fade);
+  return room;
 }
 
 /** Whether a photo shows someone's body, though not their face (cropped off): their shoulders found, well apart,
@@ -524,48 +583,7 @@ export function headOnHeadlessModel(target: Img, targetParse: Parse, user: Img, 
   }
   fillRows(out, holes);
   // (The room added at the top: the photo's top rows' colours, blurred across, carried up)
-  if (pad > 0) {
-    // (Only the background there, not the model's neck or hair: a column with none takes its nearest one's)
-    const rows = Math.min(target.height, PAD_FROM_ROWS * 3), sums = new Float64Array(width * 3), counts = new Float64Array(width);
-    for (let y = pad; y < pad + rows; y++) {
-      for (let x = 0; x < width; x++) {
-        if (human[y * width + x] !== 0 || holes[y * width + x]) continue;
-        for (let c = 0; c < 3; c++) sums[x * 3 + c] += out.data[(y * width + x) * 4 + c];
-        counts[x]++;
-      }
-    }
-    let known = -1;
-    for (let x = 0; x < width; x++) if (counts[x]) { for (let c = 0; c < 3; c++) sums[x * 3 + c] /= counts[x]; known = x; }
-    if (known < 0) for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) sums[x * 3 + c] = out.data[(pad * width + x) * 4 + c];
-    else {
-      for (let x = 0; x < width; x++) {
-        if (counts[x]) continue;
-        let l = x - 1, r = x + 1;
-        while (l >= 0 && !counts[l]) l--;
-        while (r < width && !counts[r]) r++;
-        for (let c = 0; c < 3; c++) {
-          const a = l >= 0 ? sums[l * 3 + c] : sums[r * 3 + c], b = r < width ? sums[r * 3 + c] : a, t = l >= 0 && r < width ? (x - l) / (r - l) : 0;
-          sums[x * 3 + c] = a * (1 - t) + b * t;
-        }
-      }
-    }
-    const reach = Math.max(1, Math.round(width * PAD_BLUR)), row = new Uint8ClampedArray(width * 4);
-    for (let x = 0; x < width; x++) {
-      const sum = [0, 0, 0];
-      let n = 0;
-      for (let k = Math.max(0, x - reach); k <= Math.min(width - 1, x + reach); k++) { for (let c = 0; c < 3; c++) sum[c] += sums[k * 3 + c]; n++; }
-      row.set([sum[0] / n, sum[1] / n, sum[2] / n, 255], x * 4);
-    }
-    for (let y = 0; y < pad; y++) out.data.set(row, y * width * 4);
-    // (Blended into the photo over its first rows)
-    for (let y = pad; y < Math.min(height, pad + PAD_BLEND); y++) {
-      const t = (y - pad) / PAD_BLEND;
-      for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) {
-        const o = (y * width + x) * 4 + c;
-        out.data[o] = row[x * 4 + c] * (1 - t) + out.data[o] * t;
-      }
-    }
-  }
+  if (pad > 0) fillRoomAbove(out, human, holes, pad, target.height);
   // The wearer's head on the model's shoulders, never over the garment
   const offset = { x: to.x - from.x * scale + nudge.x * targetJoints, y: to.y + pad - from.y * scale + nudge.y * targetJoints };
   pasteHead(out, user, userParse, head, scale, offset, (i) => human[i] !== CLOTHES, { from: from.y - userJoints * NECK_FADE, to: from.y });
@@ -1068,40 +1086,35 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
     }
     for (let i = 0; i < person.length; i++) if (!person[i] && !outside[i]) person[i] = 1;
   }
-  // (Below their hips, what the parse missed of their clothes there (a skirt near the background's colour): the
-  // pixels next to them of their clothes' colour, each like the pixel of theirs it was reached from first)
+  // (Gaps across them the parse missed (their clothes near the background's colour), from their shoulders down:
+  // inside their outline only, never out past it; in their torso only between their shoulders, not between an
+  // arm and their side; below their hips across all of them. Each filled from its two ends' colours, as their
+  // clothes)
+  const filled: Img = { width: user.width, height: user.height, data: new Uint8ClampedArray(user.data) };
+  const kinds = new Uint8Array(userParse.human);
   {
-    const { width: w, height: h } = userParse, hipL = point(userParse, LEFT_HIP), hipR = point(userParse, RIGHT_HIP);
-    const sl = point(userParse, LEFT_SHOULDER), sr = point(userParse, RIGHT_SHOULDER);
-    if (hipL && hipR && sl && sr) {
-      const from = Math.round((hipL.y + hipR.y) / 2), middle = (hipL.x + hipR.x) / 2;
-      const reach = Math.hypot(sr.x - sl.x, sr.y - sl.y) * GROW_REACH;
-      // (Their clothes' colour there: their clothes' pixels' mean, well inside them)
-      const inside = (i: number) => {
-        const x = i % w, y = Math.floor(i / w);
-        for (let d = 1; d <= GROW_INSIDE; d++) {
-          if (x - d < 0 || x + d >= w || y - d < 0 || y + d >= h) return false;
-          if (!userParse.human[i - d] || !userParse.human[i + d] || !userParse.human[i - d * w] || !userParse.human[i + d * w]) return false;
-        }
-        return true;
-      };
-      const sum = [0, 0, 0];
-      let n = 0, lowest = from;
-      for (let i = from * w; i < person.length; i++) {
-        if (!person[i]) continue;
-        lowest = Math.floor(i / w);
-        if (userParse.human[i] !== CLOTHES || !inside(i)) continue;
-        for (let c = 0; c < 3; c++) sum[c] += user.data[i * 4 + c];
-        n++;
-      }
-      if (n > 20) {
-        const mean = sum.map((v) => v / n);
-        for (let y = from; y <= lowest; y++) {
-          for (let x = Math.max(0, Math.ceil(middle - reach)); x <= Math.min(w - 1, Math.floor(middle + reach)); x++) {
-            const i = y * w + x;
-            if (person[i]) continue;
-            if (Math.hypot(user.data[i * 4] - mean[0], user.data[i * 4 + 1] - mean[1], user.data[i * 4 + 2] - mean[2]) < GROW_LIKE) person[i] = 1;
+    const { width: w, height: h } = userParse;
+    const sl = point(userParse, LEFT_SHOULDER), sr = point(userParse, RIGHT_SHOULDER), hl = point(userParse, LEFT_HIP), hr = point(userParse, RIGHT_HIP);
+    if (sl && sr && hl && hr) {
+      const joints = Math.hypot(sr.x - sl.x, sr.y - sl.y), most = joints * GAP_MOST;
+      const hipY = (hl.y + hr.y) / 2;
+      for (let y = Math.max(0, Math.round(Math.max(sl.y, sr.y))); y < h; y++) {
+        const lo = y < hipY ? Math.max(0, Math.round(Math.min(sl.x, sr.x))) : 0, hi = y < hipY ? Math.min(w - 1, Math.round(Math.max(sl.x, sr.x))) : w - 1;
+        let last = -1;
+        for (let x = lo; x <= hi; x++) {
+          const i = y * w + x;
+          if (!person[i]) continue;
+          if (last >= 0 && x - last > 1 && x - last - 1 <= most) {
+            // (Colours a little inside each end: an edge's pixels are partly the background's)
+            const a = y * w + Math.max(lo, last - 2), b = y * w + Math.min(hi, x + 2);
+            for (let g = last + 1; g < x; g++) {
+              const t = (g - last) / (x - last), o = (y * w + g) * 4;
+              for (let c = 0; c < 3; c++) filled.data[o + c] = user.data[a * 4 + c] * (1 - t) + user.data[b * 4 + c] * t;
+              person[y * w + g] = 1;
+              kinds[y * w + g] = CLOTHES;
+            }
           }
+          last = x;
         }
       }
     }
@@ -1233,12 +1246,12 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
       const alpha = maskAt(person, userParse.width, userParse.height, ux, uy);
       if (alpha <= 0.02) continue;
       const px = Math.max(0, Math.min(userParse.width - 1, Math.round(ux))), py = Math.max(0, Math.min(userParse.height - 1, Math.round(uy)));
-      const kind = userParse.human[py * userParse.width + px];
+      const kind = kinds[py * userParse.width + px];
       const covered = (kind === CLOTHES || kind === OTHER) && uy < hips;
       if (covered && !onBody(ux, uy)) continue;
       if (!drawn(ux, uy, x - padLeft, y - padTop)) continue;
       const o = (y * width + x) * 4, light = covered ? shade[py * userParse.width + px] : 1;
-      for (let c = 0; c < 3; c++) out.data[o + c] = out.data[o + c] * (1 - alpha) + (covered ? tone[c] * light : colourAt(user, ux, uy, c)) * alpha;
+      for (let c = 0; c < 3; c++) out.data[o + c] = out.data[o + c] * (1 - alpha) + (covered ? tone[c] * light : colourAt(filled, ux, uy, c)) * alpha;
     }
   }
   // (As wide as their own arms)

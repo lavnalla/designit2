@@ -186,9 +186,11 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
       </p>}
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {!done && !busy && <div className="grid min-h-64 place-items-center rounded-lg border border-dashed border-[#c9973b]/50 p-6 text-center text-sm text-slate-600">Your try-on shows here.</div>}
+      {/* (The picture, its sliders beside it, to see both at once) */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
       <canvas ref={canvasRef} aria-label="You wearing the garment" hidden={!done}
-        style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: 8, background: "#fff" }} />
-      {personSrc && garmentSrc && <div className="grid gap-2 text-sm sm:grid-cols-2">
+        style={{ maxWidth: "100%", maxHeight: "80vh", borderRadius: 8, background: "#fff", minWidth: 0 }} />
+      {personSrc && garmentSrc && <div className="grid w-full shrink-0 gap-3 text-sm sm:w-48">
         <label className="grid gap-1">
           <span>Move me: picture&rsquo;s left ← → right</span>
           <input type="range" min={-0.3} max={0.3} step={0.01} value={nudge.x} onChange={(event) => setNudge({ ...nudge, x: Number(event.target.value) })} />
@@ -197,11 +199,12 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
           <span>Move me: up ← → down</span>
           <input type="range" min={-0.3} max={0.3} step={0.01} value={nudge.y} onChange={(event) => setNudge({ ...nudge, y: Number(event.target.value) })} />
         </label>
+        <label className="grid gap-1">
+          <span>Garment size: {Math.round(garmentSize * 100)}% <span className="text-slate-600">(smaller makes you bigger)</span></span>
+          <input type="range" min={0.7} max={1.3} step={0.05} value={garmentSize} onChange={(event) => setGarmentSize(Number(event.target.value))} />
+        </label>
       </div>}
-      {personSrc && garmentSrc && <label className="grid gap-1 text-sm">
-        <span>Garment size: {Math.round(garmentSize * 100)}% <span className="text-slate-600">(smaller makes you bigger)</span></span>
-        <input type="range" min={0.7} max={1.3} step={0.05} value={garmentSize} onChange={(event) => setGarmentSize(Number(event.target.value))} />
-      </label>}
+      </div>
       {done && <button type="button" onClick={download} className="w-fit rounded-xl bg-[#0f1a3a] px-4 py-2 text-sm font-semibold text-[#f3d98b]">Download</button>}
     </section>
     </div>
