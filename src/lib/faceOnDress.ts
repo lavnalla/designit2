@@ -104,6 +104,14 @@ const JOINTS_PER_EYES = 5;
 const CENTRE_BAND = 0.5;
 /** A garment's shoulder seams sit this far above the shoulder joints (a share of their span) */
 const SEAM_ABOVE = 0.08;
+/** A garment's neck opening is looked for this far down from its shoulders (a share of their span), and is no
+ * wider than this (more is a bare shoulder, not a neck) */
+const NECK_SEARCH = 0.3;
+const NECK_WIDEST = 0.75;
+/** A head sized by a garment's neck is kept between these shares of the body's size (a neckline cut much wider or
+ * narrower than a neck says nothing of the head's size) */
+const HEAD_LEAST = 0.6;
+const HEAD_MOST = 1.6;
 /** A model's neck is looked for this far above her shoulders' line (a share of her shoulder joints' span) */
 const NECK_ROWS = 0.3;
 /** Gaps across them up to this wide (a share of their shoulder joints' span) are taken for their clothes missed */
@@ -203,6 +211,57 @@ function faceFrame(parse: Parse): Frame | null {
 /** The mean colour of a parse class's pixels in an image */
 /** The middle of a shape across, over some rows: each row's middle, between its first and last pixel in it, the
  * rows' median; null if none of them has any */
+/** The ends of a garment's neck opening, where it starts at its top: the first row, down from its shoulders' level,
+ * with a gap round its middle closed on both sides; null with no neck opening there (a high neck), or one too
+ * wide to be a neck's (a bare shoulder's) */
+function neckEnds(garment: Img, layout: NonNullable<ReturnType<typeof garmentLayout>>): { left: number; right: number; y: number } | null {
+  const { corners, at, neckBase, shoulderSpan } = layout;
+  const { width, height, data } = garment;
+  const opaque = (x: number, y: number) => data[(y * width + x) * 4 + 3] >= 128;
+  const from = Math.max(0, Math.round(corners ? Math.min(corners.left.y, corners.right.y) : at.top)), cx = Math.round(neckBase.x);
+  if (cx < 0 || cx >= width) return null;
+  for (let y = from; y < Math.min(height, from + shoulderSpan * NECK_SEARCH); y++) {
+    if (opaque(cx, y)) continue;
+    let left = cx, right = cx;
+    while (left > 0 && !opaque(left - 1, y)) left--;
+    while (right < width - 1 && !opaque(right + 1, y)) right++;
+    if (left === 0 || right === width - 1) continue;
+    return right - left + 1 > shoulderSpan * NECK_WIDEST ? null : { left, right, y };
+  }
+  return null;
+}
+
+/** The bottom of the wearer's neck in their photo: its ends, on its lowest rows (their median); null if not found */
+function neckBottom(parse: Parse): { left: number; right: number; y: number } | null {
+  const head = headMask(parse, NECK_ALONE);
+  let lowest = -1;
+  for (let i = head.length - 1; i >= 0; i--) if (head[i] && parse.human[i] === BODY_SKIN) { lowest = Math.floor(i / parse.width); break; }
+  if (lowest < 0) return null;
+  const rows: Array<{ left: number; right: number }> = [];
+  for (let y = Math.max(0, lowest - 2); y <= lowest; y++) {
+    let left = -1, right = -1;
+    for (let x = 0; x < parse.width; x++) {
+      const i = y * parse.width + x;
+      if (head[i] && parse.human[i] === BODY_SKIN) { if (left < 0) left = x; right = x; }
+    }
+    if (left >= 0) rows.push({ left, right });
+  }
+  rows.sort((a, b) => (a.right - a.left) - (b.right - b.left));
+  const row = rows[Math.floor(rows.length / 2)];
+  return row && row.right - row.left >= 3 ? { ...row, y: lowest } : null;
+}
+
+/** The wearer's head sized and placed by a garment's neck: their neck's bottom ends on its neck opening's ends
+ * (in the garment's pixels); null with none to go by (the body's size is the estimate then) */
+function headByNeck(garment: Img, userParse: Parse, layout: NonNullable<ReturnType<typeof garmentLayout>>) {
+  const ends = neckEnds(garment, layout), neck = neckBottom(userParse);
+  if (!ends || !neck) return null;
+  const scale = (ends.right - ends.left + 1) / (neck.right - neck.left + 1);
+  // (Not out of all keeping with the body: a neckline cut far wider than a neck)
+  if (scale < layout.scale * HEAD_LEAST || scale > layout.scale * HEAD_MOST) return null;
+  return { scale, offset: { x: (ends.left + ends.right) / 2 - ((neck.left + neck.right) / 2) * scale, y: ends.y - neck.y * scale } };
+}
+
 /** The wearer's shoulders' width across, in their photo, where a garment's shoulder seams sit: just above their
  * shoulder joints (lower, their upper arms' muscle widens them), out from each joint to where their body ends
  * (their hair not counted); null if not found, or not like a body's */
@@ -401,7 +460,10 @@ export function replaceModelHead(target: Img, targetParse: Parse, user: Img, use
   const targetJoints = tl && tr ? Math.hypot(tr.x - tl.x, tr.y - tl.y) : 0, userJoints = ul && ur ? Math.hypot(ur.x - ul.x, ur.y - ul.y) : 0;
   const face = faceMiddle(userParse);
   const byShoulders = tl && tr && ul && ur && face !== null && targetJoints > 2 && userJoints > 2;
-  const scale = (byShoulders ? targetJoints / userJoints : to.span / from.span) / size;
+  // (As big as the model's head: their face as wide as hers; else by the shoulders, else the eyes)
+  const modelFace = faceBox(targetParse), userFace = faceBox(userParse);
+  const byFace = modelFace && userFace ? (modelFace.right - modelFace.left + 1) / (userFace.right - userFace.left + 1) : null;
+  const scale = (byFace ?? (byShoulders ? targetJoints / userJoints : to.span / from.span)) / size;
   // (Moved by nudge: the shoulder joints' span about this many eye spans)
   // (Her body's middle: her neck's, its bare skin's round her shoulders' line, between them; else between them)
   const neck = byShoulders ? middleAcross(target.width, (tl.y + tr.y) / 2 - targetJoints * NECK_ROWS, (tl.y + tr.y) / 2, (x, y) => {
@@ -1109,7 +1171,14 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
   // (Where they go, in the garment's pixels, and the room needed round it for them)
   const mapped = { x: neckBase.x - base.x * scale, y: neckBase.y - base.y * scale };
   const padLeft = Math.max(0, Math.ceil(-(left * scale + mapped.x)) + 4);
-  const padTop = Math.max(0, Math.ceil(-(top * scale + mapped.y)) + 8);
+  // (Their head sized by the garment's neck, if it has one: its top may need more room)
+  const headFit = headByNeck(garment, userParse, layout);
+  let headTopRow = top;
+  if (headFit) {
+    const mask = headMask(userParse, NECK_ALONE);
+    for (let i = 0; i < mask.length; i++) if (mask[i]) { headTopRow = Math.floor(i / userParse.width); break; }
+  }
+  const padTop = Math.max(0, Math.ceil(-(top * scale + mapped.y)) + 8, headFit ? Math.ceil(-(headTopRow * headFit.scale + headFit.offset.y)) + 8 : 0);
   const padRight = Math.max(0, Math.ceil(right * scale + mapped.x - garment.width) + 4);
   const padBottom = Math.max(0, Math.ceil(bottom * scale + mapped.y - garment.height) + 4);
   const width = garment.width + padLeft + padRight, height = garment.height + padTop + padBottom;
@@ -1189,7 +1258,7 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
   /** Whether the wearer's pixel at (ux, uy), landing at (gx, gy) of the garment, is drawn */
   const drawn = (ux: number, uy: number, gx: number, gy: number) => {
     const px = Math.round(ux), py = Math.round(uy);
-    if (userHead[py * userParse.width + px]) return true;
+    if (userHead[py * userParse.width + px]) return !headFit;
     // (A hand: near a wrist)
     if (wrists.some((w, k) => w && !painted[k] && !(bare && !bareSide(k)) && Math.hypot(ux - w.x, uy - w.y) <= armHalf * HAND_REACH)) return true;
     // (An arm: near an arm's piece, out past the torso's middle)
@@ -1260,6 +1329,8 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
     paintArm(out, { x: bare.shoulder.x + padLeft, y: bare.shoulder.y + padTop }, bare.out, joints * scale, tone,
       armSkin(user, userParse, bare.out, joints), true, measured);
   }
+  // (Their head on the garment's neck)
+  if (headFit) pasteHead(out, user, userParse, userHead, headFit.scale, { x: headFit.offset.x + padLeft, y: headFit.offset.y + padTop }, () => true);
   // The garment over them
   for (let y = 0; y < garment.height; y++) {
     for (let x = 0; x < garment.width; x++) {
@@ -1326,7 +1397,8 @@ export function headOnGarment(shopGarment: Img, user: Img, userParse: Parse, siz
   if (point(userParse, LEFT_HIP) && point(userParse, RIGHT_HIP) && point(userParse, LEFT_SHOULDER) && point(userParse, RIGHT_SHOULDER)) {
     return bodyOnGarment(garment, user, userParse, layout);
   }
-  const above = Math.max(0, Math.ceil((base.y - headTop) * scale - neckBase.y) + 8);
+  const headFit = headByNeck(garment, userParse, layout);
+  const above = Math.max(0, Math.ceil((base.y - headTop) * scale - neckBase.y) + 8, headFit ? Math.ceil(-(headTop * headFit.scale + headFit.offset.y)) + 8 : 0);
   const width = garment.width, height = garment.height + above;
   const out: Img = { width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) };
   const offset = { x: neckBase.x - base.x * scale, y: neckBase.y + above - base.y * scale };
@@ -1366,7 +1438,9 @@ export function headOnGarment(shopGarment: Img, user: Img, userParse: Parse, siz
       own ? { upper: own.upper * scale, wrist: own.wrist * scale } : null);
   }
   // The head over it, the garment over both: the neck goes into the garment
-  pasteHead(out, user, userParse, head, scale, offset, () => true);
+  // (Sized by the garment's neck, if it has one)
+  if (headFit) pasteHead(out, user, userParse, head, headFit.scale, { x: headFit.offset.x, y: headFit.offset.y + above }, () => true);
+  else pasteHead(out, user, userParse, head, scale, offset, () => true);
   for (let y = 0; y < garment.height; y++) {
     for (let x = 0; x < width; x++) {
       const g = (y * width + x) * 4, o = ((y + above) * width + x) * 4, a = garment.data[g + 3] / 255;
