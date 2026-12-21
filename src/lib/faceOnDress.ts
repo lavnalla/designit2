@@ -1216,6 +1216,11 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
   for (let x = 0; x < garment.width; x++) {
     for (let y = 0; y < garment.height; y++) if (garment.data[(y * garment.width + x) * 4 + 3] >= 128) { topOf[x] = y; break; }
   }
+  // (And its bottom: where it ends in it, a sleeve's hem over an arm)
+  const bottomOf = new Int32Array(garment.width).fill(-1);
+  for (let x = 0; x < garment.width; x++) {
+    for (let y = garment.height - 1; y >= 0; y--) if (garment.data[(y * garment.width + x) * 4 + 3] >= 128) { bottomOf[x] = y; break; }
+  }
   const toGarment = (p: Point) => ({ x: p.x * scale + mapped.x, y: p.y * scale + mapped.y });
   const garmentAt = (p: Point) => {
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
@@ -1269,8 +1274,14 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
         const d = near(ux, uy, piece.a, piece.b);
         if (d < best) { best = d; covered = piece.covered; side = piece.side; }
       }
-      // (One arm a side: where one's drawn for them, none of their own)
-      if (best <= armHalf * ARM_REACH) return !covered && !painted[side] && !(bare && !bareSide(side));
+      // (One arm a side: where one's drawn for them, none of their own. Under a sleeve, only out below its hem: a
+      // flared sleeve stands away from the arm, which comes out under it)
+      if (best <= armHalf * ARM_REACH) {
+        if (painted[side] || (bare && !bareSide(side))) return false;
+        if (!covered) return true;
+        const column = Math.round(gx);
+        return column >= 0 && column < garment.width && bottomOf[column] >= 0 && gy > bottomOf[column];
+      }
     }
     // (Their chest above its top edge, between their shoulders: no gap left between their neck and its neckline or
     // strap)

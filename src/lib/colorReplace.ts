@@ -18,6 +18,9 @@ export const METALLIC_COLORS: ReadonlyArray<{ name: string; hex: string }> = [
 
 /** A colour with less saturation than this has no hue to speak of: a grey, white or black */
 const GREY_MOST = 0.12;
+/** A pale shade of a colour, though (its hue near the colour's, with at least this much saturation), is still one of
+ * its shades: the pale rim where a colour meets white motifs */
+const PALE_LEAST = 0.05;
 /** Shades of a colour: hues within this many degrees of its own at least (more with a threshold over 50): a
  * colour's darker and lighter shades drift in hue (a maroon's shadows browner) */
 const HUE_REACH = 30;
@@ -89,7 +92,7 @@ export function replaceColor(
     // (A shade of it: a grey for a grey; else its hue near enough, with some colour to it)
     const pixel = toHsl(data[i], data[i + 1], data[i + 2]);
     if (grey) return pixel.s < GREY_MOST;
-    return pixel.s >= GREY_MOST && Math.abs(((pixel.h - clicked.h + 540) % 360) - 180) <= hueReach;
+    return pixel.s >= PALE_LEAST && Math.abs(((pixel.h - clicked.h + 540) % 360) - 180) <= hueReach;
   };
   const change = (i: number) => {
     if (!shades) { data[i] = target.r; data[i + 1] = target.g; data[i + 2] = target.b; return; }

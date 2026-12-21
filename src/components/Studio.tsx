@@ -424,8 +424,9 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
           ?.id ||
         null;
 
-      const selectedShapeForTryOn = selectedShapeId
-        ? workspaceShapes.find((s) => s.id === selectedShapeId) || null
+      // (The design being tried on: the one selected, else the newest picture; with its group, if it's in one)
+      const selectedShapeForTryOn = targetShapeId
+        ? workspaceShapes.find((s) => s.id === targetShapeId) || null
         : null;
 
       const selectedGroupIds = new Set<string>();
@@ -482,6 +483,16 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 svgEl.querySelector(
                   `[data-shape-id="${id}"]`,
                 ) as SVGGraphicsElement | null,
+            )
+            // (And everything else in the groups, drawn strokes too: a sleeve drawn beside a picture isn't cut off)
+            .concat(
+              Array.from(selectedGroupIds).flatMap((groupId) =>
+                Array.from(
+                  svgEl.querySelectorAll<SVGGraphicsElement>(
+                    `g[data-group-id="${CSS.escape(groupId)}"]`,
+                  ),
+                ),
+              ),
             )
             .filter((el): el is SVGGraphicsElement => !!el)
             .map((el) => el.getBoundingClientRect())

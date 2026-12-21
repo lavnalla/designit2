@@ -57,6 +57,30 @@ const STEPS = [
   },
 ];
 
+// Changing a colour or a metal in the studio, step by step
+const COLOR_STEPS = [
+  {
+    title: "Right-click the colour",
+    body: "In the design editor, right-click the piece on the colour you want to change and choose Pick & Replace Color. The colour you clicked is filled in for you; pick another if you like.",
+  },
+  {
+    title: "Choose the new colour or metal",
+    body: "Pick any colour, or one click for gold, silver, rose gold, copper, bronze or platinum.",
+  },
+  {
+    title: "Keep every shade",
+    body: "Tick Also replace all similar colors: dark green becomes dark red, light green light red, so the shine and shadows stay.",
+  },
+  {
+    title: "Only the part you clicked",
+    body: "Leave Only the part I clicked ticked to keep the stones as they are; untick it to change every piece at once, like all the beads of a necklace.",
+  },
+  {
+    title: "Replace",
+    body: "Click Replace. Changed your mind? Undo. Right-click a see-through spot inside a piece to fill the gap.",
+  },
+];
+
 const FEATURES = [
   { icon: ScanSearch, title: "Finds the pieces", body: "Every necklace, earring and garment in a photo, cut out and ready." },
   { icon: Gem, title: "Real-looking gems", body: "Gold, platinum and silver that shine; stones cut and set." },
@@ -228,18 +252,18 @@ export default function LandingPage() {
     "inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#c9973b] via-[#f3d98b] to-[#c9973b] px-7 py-3.5 text-[11px] font-black uppercase tracking-[0.18em] text-[#0f1a3a] shadow-[0_10px_40px_rgba(212,166,74,0.35)] transition-transform hover:scale-[1.03]";
   const eyebrow = "text-[11px] font-black uppercase tracking-[0.32em] text-[#c9973b]";
 
-  // The hero's highlighted badge: the diamond necklace turned into the emerald one
+  // The hero's highlighted badge: the diamond necklace turned to gold
   const diamondsBadge = (
     <div className="flex items-center gap-3 rounded-2xl border-2 border-[#d4a64a] bg-white p-2.5 pr-4 shadow-[0_0_0_5px_rgba(243,217,139,0.35),0_18px_44px_rgba(212,166,74,0.4)]">
-      <img src="/home-step2-cutout.png" alt="" className="h-11 w-11 rounded-xl bg-slate-50 object-contain p-1" />
+      <img src="/home-necklace-diamond.png" alt="" className="h-11 w-11 rounded-xl bg-slate-50 object-contain p-1" />
       <ArrowRight size={14} className="text-[#a37625]" aria-hidden />
-      <img src="/home-step2-designed.png" alt="" className="h-11 w-11 rounded-xl bg-emerald-50 object-contain p-1" />
+      <img src="/home-necklace-gold.png" alt="" className="h-11 w-11 rounded-xl bg-amber-50 object-contain p-1" />
       <span className="flex items-center gap-1.5 text-[10px] font-black uppercase leading-tight tracking-[0.14em] text-[#0f1a3a]">
         <Sparkles size={14} className="shrink-0 text-[#c9973b]" aria-hidden />
         <span>
           Diamonds
           <br />
-          <span className="text-[#047857]">to emeralds</span>
+          <span className="text-[#a37625]">to gold</span>
         </span>
       </span>
     </div>
@@ -331,26 +355,26 @@ export default function LandingPage() {
           <div className="relative mx-auto h-[32rem] w-full max-w-[44rem] sm:h-[40rem] lg:aspect-[22/23] lg:h-full lg:max-h-[46rem] lg:w-auto lg:max-w-full lg:-translate-x-16 xl:aspect-[71/100] xl:translate-x-0">
             <div className="absolute left-1/2 top-0 h-full w-[74%] -translate-x-1/2 overflow-hidden rounded-t-[999px] border-4 border-white shadow-[0_30px_80px_rgba(15,26,58,0.25)] xl:w-full">
               <img
-                src="/home-step3-tryon.jpg"
-                alt="A model on a runway wearing an emerald necklace designed in DesignIt"
+                src="/home-tryon-gold.jpg"
+                alt="A model on a runway wearing a gold collar necklace designed in DesignIt"
                 className="h-full w-full object-cover object-top"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/25 via-transparent to-transparent" aria-hidden />
             </div>
             <img
-              src="/home-hero-necklace.png"
-              alt="The emerald necklace, redesigned from a diamond necklace"
-              className="animate-float-soft absolute -left-2 bottom-8 w-[64%] drop-shadow-[0_18px_40px_rgba(16,185,129,0.55)] lg:left-[5%] xl:-right-[30%] xl:left-auto xl:w-[86%]"
+              src="/home-necklace-gold.png"
+              alt="The gold collar necklace with a sapphire drop, redesigned from a diamond necklace"
+              className="animate-float-soft absolute -left-2 bottom-8 w-[64%] drop-shadow-[0_18px_40px_rgba(212,166,74,0.6)] lg:left-[5%] xl:-right-[30%] xl:left-auto xl:w-[86%]"
             />
             {/* The badge on the photo's top right corner, half out over the ribbon, clear of the model's face (on a
                 phone, at the bottom right over the runway) */}
             <div className="absolute bottom-4 right-0 z-10 lg:bottom-auto lg:top-0 lg:translate-x-[30%] xl:top-4 xl:translate-x-1/2">
               {diamondsBadge}
             </div>
-            {/* The dots screen on the photo's top left corner, half out over the space beside it on a wide screen
-                (a very wide one has room for it in the margin, below) */}
+            {/* The dots screen half out over the space beside the photo: at its top left corner, or on a wide screen at
+                its bottom left, clear of the headline (a very wide one has room for it in the margin, below) */}
             {!wideMargin && (
-              <DotsScreen className="left-0 top-4 w-44 sm:w-56 lg:top-0 lg:w-60 lg:-translate-x-[30%] xl:top-4 xl:w-72 xl:-translate-x-1/3" />
+              <DotsScreen className="left-0 top-4 w-44 sm:w-56 lg:top-0 lg:w-60 lg:-translate-x-[30%] xl:top-auto xl:bottom-10 xl:w-72 xl:-translate-x-1/3" />
             )}
           </div>
 
@@ -418,8 +442,8 @@ export default function LandingPage() {
                     {index === 0 && (
                       <div className="flex justify-center bg-gradient-to-b from-slate-50 to-white py-6">
                         <img
-                          src="/home-step1-source.png"
-                          alt="The studio's Source window: a photo of a diamond necklace on a display bust, the necklace found and outlined"
+                          src="/home-step1-source-collar.png"
+                          alt="The studio's Source window: a photo of a diamond collar necklace, the necklace found and outlined"
                           className="max-h-[32rem] w-auto max-w-full rounded-xl shadow-lg"
                         />
                       </div>
@@ -427,21 +451,21 @@ export default function LandingPage() {
                     {index === 1 && (
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 p-6 md:p-8">
                         <figure className="flex flex-col items-center gap-3">
-                          <img src="/home-step2-cutout.png" alt="The diamond necklace, lifted out of its photo" className="max-h-60 w-full object-contain" />
+                          <img src="/home-necklace-diamond.png" alt="A diamond collar necklace, lifted out of its photo" className="max-h-60 w-full object-contain" />
                           <figcaption className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">Before</figcaption>
                         </figure>
                         <Wand2 className="text-[#c9973b]" size={26} aria-hidden />
                         <figure className="flex flex-col items-center gap-3">
-                          <img src="/home-step2-designed.png" alt="The same necklace redesigned in emeralds with a sapphire drop" className="max-h-60 w-full object-contain" />
-                          <figcaption className="text-[10px] font-black uppercase tracking-[0.18em] text-[#047857]">After</figcaption>
+                          <img src="/home-necklace-gold.png" alt="The same necklace redesigned in gold with a sapphire drop" className="max-h-60 w-full object-contain" />
+                          <figcaption className="text-[10px] font-black uppercase tracking-[0.18em] text-[#a37625]">After</figcaption>
                         </figure>
                       </div>
                     )}
                     {index === 2 && (
                       <div className="relative h-[30rem]">
                         <img
-                          src="/home-step3-tryon.jpg"
-                          alt="A model on a runway wearing the redesigned emerald necklace"
+                          src="/home-tryon-gold.jpg"
+                          alt="A model on a runway wearing the redesigned gold necklace"
                           className="absolute inset-0 h-full w-full object-cover object-top"
                         />
                       </div>
@@ -455,6 +479,68 @@ export default function LandingPage() {
           <div className="mt-20 flex justify-center">
             <Link href="/tryon?mode=photo" className={goldButton}>
               Open try-on <ArrowRight size={15} />
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* ——— Changing a colour or a metal, step by step ——— */}
+      <section id="change-colors" className="scroll-mt-20 bg-[#fbf8f1] px-5 py-20 md:px-10 md:py-28">
+        <div className="mx-auto max-w-6xl">
+          <div className="mx-auto max-w-2xl text-center">
+            <p className={eyebrow}>Colours &amp; metals</p>
+            <h2 className={`${cormorant.className} mt-4 text-4xl font-semibold leading-tight text-[#0f1a3a] md:text-6xl`}>
+              Change any colour, <span className="italic text-[#8a5a14]">every shade with it</span>
+            </h2>
+            <p className="mt-5 text-base leading-8 text-slate-600">
+              An emerald to a sapphire, platinum to gold, diamonds to emeralds: each shade becomes the same shade of the new colour, so the sparkle stays.
+            </p>
+          </div>
+
+          <div className="mt-14 grid items-center gap-12 lg:grid-cols-[1fr_1.1fr]">
+            <ol className="flex flex-col gap-6">
+              {COLOR_STEPS.map((step, index) => (
+                <li key={step.title} className="flex gap-4">
+                  <span
+                    className={`${cormorant.className} flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#c9973b]/50 bg-white text-xl font-bold text-[#8a5a14]`}
+                    aria-hidden
+                  >
+                    {index + 1}
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-black uppercase tracking-[0.14em] text-[#0f1a3a]">{step.title}</h3>
+                    <p className="mt-1.5 text-sm leading-7 text-slate-600">{step.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+
+            <div className="relative">
+              <div className="absolute -inset-3 rounded-[2rem] bg-gradient-to-br from-[#c9973b]/20 via-transparent to-[#10b981]/25 blur-xl" aria-hidden />
+              <div className="relative overflow-hidden rounded-[1.75rem] border border-[#c9973b]/40 bg-white p-6 shadow-[0_30px_70px_rgba(12,22,51,0.15)] md:p-8">
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                  <figure className="group flex flex-col items-center gap-3">
+                    <img src="/home-ring-emerald.jpg" alt="A ring: an emerald with diamonds on a platinum band" className="max-h-64 w-full object-contain transition-transform duration-500 group-hover:scale-105" />
+                    <figcaption className="text-center text-[10px] font-black uppercase tracking-[0.18em] text-[#047857]">Emerald &amp; platinum</figcaption>
+                  </figure>
+                  <span className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-[#f3d98b] to-[#c9973b] text-[#0f1a3a] shadow-[0_8px_24px_rgba(212,166,74,0.45)]" aria-hidden>
+                    <Wand2 size={20} />
+                  </span>
+                  <figure className="group flex flex-col items-center gap-3">
+                    <img src="/home-ring-sapphire.jpg" alt="The same ring recoloured: a sapphire on a gold band, the diamonds kept" className="max-h-64 w-full object-contain transition-transform duration-500 group-hover:scale-105" />
+                    <figcaption className="text-center text-[10px] font-black uppercase tracking-[0.18em] text-[#1d4ed8]">Sapphire &amp; gold</figcaption>
+                  </figure>
+                </div>
+                <p className="mt-5 border-t border-[#c9973b]/20 pt-4 text-center text-xs leading-6 text-slate-500">
+                  Two right-clicks: the emerald to a sapphire, the platinum to gold. The diamonds stay diamonds.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-14 flex justify-center">
+            <Link href="/studio" className={goldButton}>
+              Try it in the design editor <ArrowRight size={15} />
             </Link>
           </div>
         </div>
@@ -568,7 +654,7 @@ export default function LandingPage() {
       {/* ——— The last word ——— */}
       <section className="relative overflow-hidden px-5 py-24 text-center text-white md:px-10" style={{ background: HERO_BACKDROP }}>
         <img
-          src="/home-hero-necklace.png"
+          src="/home-necklace-gold.png"
           alt=""
           className="pointer-events-none absolute left-1/2 top-1/2 w-[38rem] max-w-none -translate-x-1/2 -translate-y-1/2 opacity-[0.12]"
           aria-hidden
