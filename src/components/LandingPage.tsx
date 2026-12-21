@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import AdSlot from "./AdSlot";
 import { CommunityShowcase } from "./CommunityShowcase";
 import { cormorant } from "../lib/fonts";
-import { ArrowRight, Camera, ChevronDown, Gem, Minimize2, Minus, Play, ScanSearch, Share2, Sparkles, Square, Wand2, X } from "lucide-react";
+import { ArrowRight, Camera, ChevronDown, Gem, Minimize2, Minus, Play, ScanSearch, Share2, Sparkles, Square, Wand2 } from "lucide-react";
 
 const FAQS = [
   {
@@ -114,16 +114,16 @@ function useWideMargin() {
   );
 }
 
-// (The dots demo opens big, in the middle of the page, when the home page is first shown: till it's shrunk or
-// closed, once a visit)
+// (The dots demo opens big, in the middle of the page, when the home page is first shown: till it's made small,
+// once a visit)
 let dotsIntroSeen = false;
 
 // A small screen playing the dots demo over and over (reshaping a picture in the studio), like a little window:
 // its title bar minimizes it (just the bar left), maximizes it (the video large in the middle of the page, with
-// its controls) or closes it (till the page is loaded again); the video itself opens the design editor. Where it
+// its controls); it's never closed, so the demo is always there to watch. The video itself opens the design editor. Where it
 // goes and how big it is come from className and style
 function DotsScreen({ className, style }: { className: string; style?: React.CSSProperties }) {
-  const [state, setState] = useState<"open" | "minimized" | "maximized" | "closed">(() => (dotsIntroSeen ? "open" : "maximized"));
+  const [state, setState] = useState<"open" | "minimized" | "maximized">(() => (dotsIntroSeen ? "open" : "maximized"));
   // (The big one goes on the page's body, over the whole window: inside the hero, a moved box around it would hold
   // it in; so only once the page is in the browser)
   const inBrowser = useSyncExternalStore(() => () => {}, () => true, () => false);
@@ -146,110 +146,130 @@ function DotsScreen({ className, style }: { className: string; style?: React.CSS
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [state]);
-  if (state === "closed") return null;
 
+  // (A sleek frame: a fine gold edge, softly lit, with a deep shadow under it)
+  const frame = "rounded-2xl bg-gradient-to-br from-[#f3d98b] via-[#c9973b]/35 to-[#f3d98b]/80 p-px shadow-[0_24px_60px_-18px_rgba(8,14,36,0.75)]";
+  // (Its title bars light: white, frosted, with the title in navy)
+  const bar = "border-b border-[#c9973b]/25 bg-white/95 backdrop-blur";
   const button =
-    "flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#f3d98b]/80 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-[#f3d98b]";
-  const titleBar = (big: boolean) => (
-    <div className={`flex items-center justify-between gap-1 bg-[#0f1a3a] pl-2.5 pr-1 ${big ? "py-2" : "py-1"}`}>
-      <span
-        className={`flex min-w-0 items-center gap-1.5 font-black uppercase tracking-[0.14em] text-[#f3d98b] ${big ? "text-xs" : "text-[9px]"}`}
-      >
-        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-red-500" aria-hidden />
-        <span className="truncate">Reshape with dots</span>
-      </span>
-      <span className="flex shrink-0 items-center">
-        <button
-          type="button"
-          className={button}
-          aria-label={state === "minimized" ? "Show the dots video" : "Minimize the dots video"}
-          title={state === "minimized" ? "Show" : "Minimize"}
-          onClick={() => setState(state === "minimized" ? "open" : "minimized")}
-        >
-          <Minus size={12} aria-hidden />
-        </button>
-        <button
-          type="button"
-          className={button}
-          aria-label={big ? "Restore the dots video" : "Maximize the dots video"}
-          title={big ? "Restore" : "Maximize"}
-          onClick={() => setState(big ? "open" : "maximized")}
-        >
-          {big ? <Minimize2 size={12} aria-hidden /> : <Square size={10} aria-hidden />}
-        </button>
-        <button
-          type="button"
-          className={`${button} hover:bg-red-600`}
-          aria-label="Close the dots video"
-          title="Close"
-          onClick={() => setState("closed")}
-        >
-          <X size={13} aria-hidden />
-        </button>
-      </span>
-    </div>
-  );
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#0f1a3a]/60 transition-colors hover:bg-[#f3d98b]/40 hover:text-[#0f1a3a] focus-visible:outline-2 focus-visible:outline-[#c9973b]";
+  const live = <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]" aria-hidden />;
 
   return (
     <>
-      <div
-        style={style}
-        className={`absolute z-20 overflow-hidden rounded-xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-[0_18px_45px_rgba(15,26,58,0.35)] ${className}`}
-      >
-        {titleBar(false)}
-        {state === "open" && (
-          <Link
-            href="/studio"
-            aria-label="Open the design editor: reshape a picture with dots"
-            className="block bg-black focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#f3d98b]"
-          >
-            <video
-              className="aspect-[8/5] w-full object-cover transition-opacity hover:opacity-90"
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="auto"
-              poster="/demo_video_dots_poster.jpg"
-              aria-hidden
+      <div style={style} className={`absolute z-20 ${frame} ${className}`}>
+        <div className="overflow-hidden rounded-[15px] bg-white">
+          <div className={`flex items-center justify-between gap-1 py-1 pl-3 pr-1 ${bar}`}>
+            <span className="flex min-w-0 items-center gap-2 text-[10px] font-bold tracking-[0.08em] text-[#0f1a3a]">
+              {live}
+              <span className="truncate">Reshape with dots</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                className={button}
+                aria-label={state === "minimized" ? "Show the dots video" : "Minimize the dots video"}
+                title={state === "minimized" ? "Show" : "Minimize"}
+                onClick={() => setState(state === "minimized" ? "open" : "minimized")}
+              >
+                <Minus size={13} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className={button}
+                aria-label="Maximize the dots video"
+                title="Maximize"
+                onClick={() => setState("maximized")}
+              >
+                <Square size={10} aria-hidden />
+              </button>
+            </span>
+          </div>
+          {state === "open" && (
+            <Link
+              href="/studio"
+              aria-label="Open the design editor: reshape a picture with dots"
+              className="block bg-black focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#f3d98b]"
             >
-              <source src="/demo_video_dots.mp4" type="video/mp4" />
-            </video>
-          </Link>
-        )}
+              <video
+                className="aspect-[8/5] w-full object-cover transition-opacity hover:opacity-90"
+                autoPlay
+                muted
+                loop
+                playsInline
+                preload="auto"
+                poster="/demo_video_dots_poster.jpg"
+                aria-hidden
+              >
+                <source src="/demo_video_dots.mp4" type="video/mp4" />
+              </video>
+            </Link>
+          )}
+        </div>
       </div>
       {state === "maximized" && inBrowser && createPortal(
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm md:p-10"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-[#050a1c]/80 p-3 backdrop-blur-md md:p-8"
           onClick={() => setState("open")}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Reshape with dots: demo video"
-            className="w-full max-w-6xl overflow-hidden rounded-2xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-2xl"
+            className={`w-full max-w-6xl ${frame} rounded-3xl`}
             onClick={(e) => e.stopPropagation()}
           >
-            {titleBar(true)}
-            {/* (No taller than the window leaves room for, with the bars above and below) */}
-            <video
-              className="aspect-[8/5] max-h-[calc(100svh-9rem)] w-full bg-black object-contain"
-              autoPlay
-              muted
-              loop
-              playsInline
-              controls
-              poster="/demo_video_dots_poster.jpg"
-            >
-              <source src="/demo_video_dots.mp4" type="video/mp4" />
-            </video>
-            <div className="flex justify-end bg-[#0f1a3a] px-3 py-2">
-              <Link
-                href="/studio"
-                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#c9973b] via-[#f3d98b] to-[#c9973b] px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a]"
+            <div className="overflow-hidden rounded-[23px] bg-white">
+              {/* (Its title, and a big Minimize: the video is never closed, only made small again) */}
+              <div className={`flex items-center justify-between gap-3 py-2.5 pl-5 pr-2.5 ${bar}`}>
+                <span className="flex min-w-0 items-center gap-2.5 text-sm font-bold tracking-[0.08em] text-[#0f1a3a]">
+                  {live}
+                  <span className="truncate">Reshape with dots</span>
+                </span>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setState("open")}
+                  aria-label="Minimize the video and explore the website"
+                  title="Minimize"
+                  className="flex shrink-0 items-center gap-2 rounded-full bg-[#0f1a3a] px-4 py-2 text-xs font-black uppercase tracking-[0.14em] text-[#f3d98b] shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d98b] md:px-5 md:py-2.5 md:text-sm"
+                >
+                  <Minimize2 size={18} strokeWidth={2.75} aria-hidden /> Minimize
+                </button>
+              </div>
+              {/* (No taller than the window leaves room for, with the bars above and below) */}
+              <video
+                className="aspect-[8/5] max-h-[calc(100svh-12rem)] w-full bg-black object-contain"
+                autoPlay
+                muted
+                loop
+                playsInline
+                controls
+                poster="/demo_video_dots_poster.jpg"
               >
-                Try it in the design editor <ArrowRight size={13} aria-hidden />
-              </Link>
+                <source src="/demo_video_dots.mp4" type="video/mp4" />
+              </video>
+              {/* (What to do next, said plainly: make it small to see the site, or try it) */}
+              <div className="flex flex-col items-center gap-3 border-t border-[#c9973b]/25 bg-white px-5 py-3 sm:flex-row sm:justify-between">
+                <p className="text-center text-sm text-slate-600 sm:text-left">
+                  Watch how it&apos;s done, or <strong className="text-[#0f1a3a]">minimize this video to explore the website</strong>.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setState("open")}
+                    className="inline-flex items-center gap-2 rounded-full border border-[#0f1a3a]/25 px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a] transition-colors hover:border-[#0f1a3a] hover:bg-[#0f1a3a] hover:text-[#f3d98b]"
+                  >
+                    <Minimize2 size={13} aria-hidden /> Minimize &amp; explore the site
+                  </button>
+                  <Link
+                    href="/studio"
+                    className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#c9973b] via-[#f3d98b] to-[#c9973b] px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-[#0f1a3a]"
+                  >
+                    Try it in the design editor <ArrowRight size={13} aria-hidden />
+                  </Link>
+                </div>
+              </div>
             </div>
           </div>
         </div>,

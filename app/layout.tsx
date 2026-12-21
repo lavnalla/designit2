@@ -25,7 +25,7 @@ import Script from "next/script";
 import CookieConsent from "../src/components/CookieConsent";
 import Footer from "../src/components/Footer";
 import SiteHeader from "../src/components/SiteHeader";
-import UnderConstructionBanner from "../src/components/UnderConstructionBanner";
+import FeedbackBanner from "../src/components/FeedbackBanner";
 
 const siteUrl = "https://idesignits.com";
 const siteName = "DesignIt";
@@ -255,7 +255,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.11.0/dist/tf.min.js" strategy="beforeInteractive" />
         <Script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.2.0/dist/body-pix.min.js" strategy="beforeInteractive" />
         
-        <UnderConstructionBanner />
+        <FeedbackBanner />
         <SiteHeader />
         {children}
         <Footer />
