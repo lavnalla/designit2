@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasBody, hasPerson, headMask, headOnGarment, headOnHeadlessModel, replaceModelHead } from "../src/lib/faceOnDress.ts";
+import { bodyMeasurements, hasBody, hasPerson, headMask, headOnGarment, headOnHeadlessModel, replaceModelHead } from "../src/lib/faceOnDress.ts";
 
 // A 100 x 100 photo of a person: hair rows 5-14, face rows 15-34 (x 40-59), neck skin rows 35-44 (x 45-54),
 // shoulders at row 45, clothes from row 45 down (x 20-79), skin of the arms beside them; the rest background
@@ -141,4 +141,42 @@ test("with the wearer's body in their photo, all of them goes under a garment on
   // Taller than the garment and its head: their legs below it, in their own trousers; their face above
   assert.ok(find([0, 0, 120]) > 0, "their own bottoms");
   assert.ok(find([140, 90, 60]) >= 0, "their skin");
+});
+
+test("the wearer's bust, waist and hips are measured across their body in their photo", () => {
+  // An hourglass, 200 x 200: shoulders at row 40, hips at row 140; half as wide as 40 at the bust (row 70), 25 at the
+  // waist (row 105), 45 at the hips (row 140), blending between
+  const width = 200, height = 200, human = new Uint8Array(width * height);
+  const half = (y) => y < 70 ? 40 : y < 105 ? 40 - (15 * (y - 70)) / 35 : y < 140 ? 25 + (20 * (y - 105)) / 35 : 45;
+  for (let y = 40; y < 190; y++) for (let x = Math.round(100 - half(y)); x <= Math.round(100 + half(y)); x++) human[y * width + x] = 4;
+  const pose = [];
+  pose[11] = { x: 0.3, y: 0.2 }; pose[12] = { x: 0.7, y: 0.2 }; pose[23] = { x: 0.375, y: 0.7 }; pose[24] = { x: 0.625, y: 0.7 };
+  const sizes = bodyMeasurements({ width, height, human, pose });
+  assert.ok(Math.abs(sizes.bust.width - 81) <= 2, `bust ${sizes.bust.width}`);
+  assert.ok(Math.abs(sizes.waist.width - 51) <= 2 && Math.abs(sizes.waist.y - 105) <= 2, `waist ${sizes.waist.width} at ${sizes.waist.y}`);
+  assert.ok(Math.abs(sizes.hips.width - 91) <= 2, `hips ${sizes.hips.width}`);
+});
+
+test("a garment is made the wearer's size: narrower at a narrow waist, its shoulders as they were", () => {
+  const user = person({ face: [140, 90, 60], clothes: [0, 0, 120] });
+  user.parse.pose[23] = { x: 0.4, y: 0.75 }; user.parse.pose[24] = { x: 0.6, y: 0.75 };
+  // (A narrow waist: rows 58-64 only 30 wide, nothing beside it)
+  for (let y = 58; y <= 64; y++) for (let x = 0; x < 100; x++) if (x < 35 || x > 64) { user.parse.human[y * 100 + x] = 0; user.image.data.set([240, 240, 240, 255], (y * 100 + x) * 4); }
+  // A straight blue top, 100 x 50: as wide all the way down
+  const garment = { width: 100, height: 50, data: new Uint8ClampedArray(100 * 50 * 4) };
+  for (let y = 0; y < 50; y++) for (let x = 0; x < 100; x++) garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
+  const out = headOnGarment(garment, user.image, user.parse);
+  // (Its rows' widths, in its own blue)
+  const widths = [];
+  for (let y = 0; y < out.height; y++) {
+    let n = 0;
+    for (let x = 0; x < out.width; x++) { const [r, g, b] = colour(out, x, y); if (b > 230 && r < 40 && g < 40) n++; }
+    if (n) widths.push(n);
+  }
+  assert.ok(widths.length > 10, "the garment is there");
+  // (Its top as wide as the garment, 100; at the waist well narrower; at their wider hips, wider)
+  const narrowest = Math.min(...widths.slice(1, -1));
+  assert.ok(Math.abs(widths[1] - 100) <= 2, `its top ${widths[1]}, as wide as it was`);
+  assert.ok(narrowest < 90, `narrowest ${narrowest}: taken in at the waist`);
+  assert.ok(Math.max(...widths) > 100, "let out at the hips");
 });
