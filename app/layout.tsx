@@ -29,6 +29,10 @@ import UnderConstructionBanner from "../src/components/UnderConstructionBanner";
 
 const siteUrl = "https://idesignits.com";
 const siteName = "DesignIt";
+// Google Analytics' measurement ID (NEXT_PUBLIC_GA_MEASUREMENT_ID, else the site's own), and Google Ads' ID if set:
+// both through the one Google tag
+const googleTagIds = [process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || "G-0B4KD0383F", process.env.NEXT_PUBLIC_GOOGLE_ADS_ID]
+  .filter((id): id is string => Boolean(id));
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -229,19 +233,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           />
         )}
         
-        {/* Google Ads (AdWords) Conversion Tracking */}
-        {process.env.NEXT_PUBLIC_GOOGLE_ADS_ID && (
+        {/* Google tag: Google Analytics, and Google Ads conversion tracking, loaded once for both */}
+        {googleTagIds.length > 0 && (
           <>
             <Script
-              src={`https://www.googletagmanager.com/gtag/js?id=${process.env.NEXT_PUBLIC_GOOGLE_ADS_ID}`}
+              src={`https://www.googletagmanager.com/gtag/js?id=${googleTagIds[0]}`}
               strategy="afterInteractive"
             />
-            <Script id="google-ads" strategy="afterInteractive">
+            <Script id="google-tag" strategy="afterInteractive">
               {`
                 window.dataLayer = window.dataLayer || [];
                 function gtag(){dataLayer.push(arguments);}
                 gtag('js', new Date());
-                gtag('config', '${process.env.NEXT_PUBLIC_GOOGLE_ADS_ID}');
+                ${googleTagIds.map((id) => `gtag('config', '${id}');`).join("\n")}
               `}
             </Script>
           </>

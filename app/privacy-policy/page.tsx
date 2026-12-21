@@ -4,7 +4,7 @@ import PrivacyPolicyPageClient from "./PrivacyPolicyPageClient";
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description:
-    "Read the DesignIt privacy policy covering cookies, analytics, AdSense and how user information is handled.",
+    "How DesignIt handles your photos (processed on your device, never uploaded), camera, community submissions, cookies, analytics and advertising.",
   alternates: {
     canonical: "/privacy-policy",
   },
