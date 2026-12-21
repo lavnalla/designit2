@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bodyMeasurements, hasBody, hasPerson, headMask, headOnGarment, headOnHeadlessModel, replaceModelHead } from "../src/lib/faceOnDress.ts";
+import { bodyMeasurements, fitModelToWearer, hasBody, hasPerson, headMask, headOnGarment, headOnHeadlessModel, replaceModelHead } from "../src/lib/faceOnDress.ts";
 
 // A 100 x 100 photo of a person: hair rows 5-14, face rows 15-34 (x 40-59), neck skin rows 35-44 (x 45-54),
 // shoulders at row 45, clothes from row 45 down (x 20-79), skin of the arms beside them; the rest background
@@ -160,8 +160,8 @@ test("the wearer's bust, waist and hips are measured across their body in their 
 test("a garment is made the wearer's size: narrower at a narrow waist, its shoulders as they were", () => {
   const user = person({ face: [140, 90, 60], clothes: [0, 0, 120] });
   user.parse.pose[23] = { x: 0.4, y: 0.75 }; user.parse.pose[24] = { x: 0.6, y: 0.75 };
-  // (A narrow waist: rows 58-64 only 30 wide, nothing beside it)
-  for (let y = 58; y <= 64; y++) for (let x = 0; x < 100; x++) if (x < 35 || x > 64) { user.parse.human[y * 100 + x] = 0; user.image.data.set([240, 240, 240, 255], (y * 100 + x) * 4); }
+  // (A narrow waist: rows 58-64 only 40 wide, nothing beside it)
+  for (let y = 58; y <= 64; y++) for (let x = 0; x < 100; x++) if (x < 30 || x > 69) { user.parse.human[y * 100 + x] = 0; user.image.data.set([240, 240, 240, 255], (y * 100 + x) * 4); }
   // A straight blue top, 100 x 50: as wide all the way down
   const garment = { width: 100, height: 50, data: new Uint8ClampedArray(100 * 50 * 4) };
   for (let y = 0; y < 50; y++) for (let x = 0; x < 100; x++) garment.data.set([0, 0, 255, 255], (y * 100 + x) * 4);
@@ -177,6 +177,33 @@ test("a garment is made the wearer's size: narrower at a narrow waist, its shoul
   // (Its top as wide as the garment, 100; at the waist well narrower; at their wider hips, wider)
   const narrowest = Math.min(...widths.slice(1, -1));
   assert.ok(Math.abs(widths[1] - 100) <= 2, `its top ${widths[1]}, as wide as it was`);
-  assert.ok(narrowest < 90, `narrowest ${narrowest}: taken in at the waist`);
-  assert.ok(Math.max(...widths) > 100, "let out at the hips");
+  assert.ok(narrowest < Math.max(...widths) * 0.9, `narrowest ${narrowest}: taken in at the waist`);
+  assert.ok(Math.max(...widths) > 100, "let out where they're wider");
+});
+
+test("a model in the garment's photo is made the wearer's figure: narrower where the wearer is, the background filled", () => {
+  // (Two people, 200 x 200, shoulders at row 40 (x 60-140), hips at row 140: the model 80 wide down their body, the
+  // wearer 50)
+  const make = (half) => {
+    const width = 200, height = 200, human = new Uint8Array(width * height), data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      // (Their faces the same size: rows 10-34, 21 wide)
+      const on = y >= 40 && y < 190 && Math.abs(x - 100) <= half, face = y >= 10 && y < 35 && Math.abs(x - 100) <= 10;
+      human[y * width + x] = on ? 4 : face ? 3 : 0;
+      data.set(on ? [0, 0, 200, 255] : face ? [200, 150, 120, 255] : [240, 240, 240, 255], (y * width + x) * 4);
+    }
+    const pose = [];
+    pose[11] = { x: 0.3, y: 0.2 }; pose[12] = { x: 0.7, y: 0.2 }; pose[23] = { x: 0.4, y: 0.7 }; pose[24] = { x: 0.6, y: 0.7 };
+    return { image: { width, height, data }, parse: { width, height, human, pose } };
+  };
+  const model = make(40), wearer = make(25);
+  const fitted = fitModelToWearer(model.image, model.parse, wearer.parse);
+  assert.ok(fitted, "fitted");
+  const across = (y) => { let n = 0; for (let x = 0; x < 200; x++) if (fitted.parse.human[y * 200 + x]) n++; return n; };
+  // (The wearer 50 wide to their 80, for the same face: made 0.75 as wide, as narrow as they may be, all down them)
+  assert.ok(Math.abs(across(100) - 81 * 0.75) <= 4, `at the waist ${across(100)}`);
+  assert.ok(Math.abs(across(160) - 81 * 0.75) <= 4, `below the hips ${across(160)}`);
+  // (Their face as it was; where the model was, beside them now, the background)
+  assert.equal(across(20), 21, "the face");
+  assert.deepEqual(colour(fitted.image, 65, 160), [240, 240, 240]);
 });

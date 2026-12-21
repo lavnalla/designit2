@@ -130,6 +130,8 @@ const WHITE_ROUND_DEPTH = 0.04;
 const EDGES_PER_JOINTS = 1.25;
 /** The most a skin colour is changed by, either way (a ratio) */
 const MOST_TONE_CHANGE = 1.6;
+/** A part of someone's bare skin at least this share of their face's size, for its tone to be gone by */
+const PART_ENOUGH = 0.15;
 /** Where the wearer's bust, waist and hips are looked for, as shares of the way from their shoulder joints (0) down
  * to their hip joints (1): the bust the widest of the upper torso, the waist the narrowest of the middle, the hips
  * the widest round the hip joints */
@@ -141,6 +143,25 @@ const HIPS_FROM = 0.85, HIPS_TO = 1.15;
 const FIT_LEAST = 0.75, FIT_MOST = 1.35;
 /** A garment's width at the bust more than this many times its shoulders' span takes in its sleeves: not measured there */
 const BUST_PAST_SHOULDERS = 1.1;
+/** Bare skin this many times an arm's half-width from its line is still the arm (its width guessed small) */
+const ARM_SKIN_REACH = 2;
+/** Rows this near (a share of the shoulder joints' span) to one that can't be measured aren't measured either */
+const UNSURE_NEAR = 0.05;
+/** Gaps across someone this narrow (a share of their shoulder joints' span), with them on past it, are the
+ * parse's misses, measured over */
+const BODY_GAP = 0.3;
+/** A waist is at least this share of the bust's width */
+const WAIST_LEAST = 0.6;
+/** Beside someone made narrower or wider, the background is drawn along with them over this many of their shoulder
+ * joints' spans (and at least twice as far as they moved), fading out: no hole to fill, the background kept sharp */
+const DRAG_REACH = 0.5;
+/** A face is about this many times as wide as the span between the eyes */
+const FACE_PER_EYES = 2.5;
+/** Where someone's figure is measured, across them and their arms: shares of the way from their shoulder joints
+ * down to their hip joints (their upper arms and shoulders, their bust, their waist, their hips) */
+const FIGURE_LEVELS = [0.1, 0.35, 0.65, 1];
+/** Rows either side of each level, a share of that way, its median taken */
+const FIGURE_BAND = 0.03;
 
 type Point = { x: number; y: number };
 /** How far the wearer is moved from where they're put, across and down (shares of their shoulder joints' span) */
@@ -217,6 +238,70 @@ function faceFrame(parse: Parse): Frame | null {
   if (!box) return null;
   const width = box.right - box.left + 1;
   return { eyes: { x: (box.left + box.right) / 2, y: box.top + (box.bottom - box.top) * 0.42 }, span: width * 0.42 };
+}
+
+/** Someone's bare skin by part: 1 their neck, chest and shoulders, 2 their arms and hands, 3 their legs and feet
+ * (0 not bare skin) */
+const NECK_PART = 1, ARM_PART = 2, LEG_PART = 3;
+function skinParts(parse: Parse): Uint8Array {
+  const { width: w, height: h, human } = parse;
+  const parts = new Uint8Array(human.length);
+  const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER), hl = point(parse, LEFT_HIP), hr = point(parse, RIGHT_HIP);
+  const joints = sl && sr ? Math.hypot(sr.x - sl.x, sr.y - sl.y) : 0;
+  const hips = hl && hr ? (hl.y + hr.y) / 2 : Infinity;
+  // (Their arms' lines, shoulder to elbow to wrist, and their hands on past)
+  const arms: [Point, Point][] = [];
+  for (const [a, b, c] of [[LEFT_SHOULDER, 13, 15], [RIGHT_SHOULDER, 14, 16]]) {
+    const pa = point(parse, a), pb = point(parse, b), pc = point(parse, c);
+    if (pa && pb) arms.push([pa, pb]);
+    if (pb && pc) arms.push([pb, pc], [pc, { x: pc.x + (pc.x - pb.x) * HAND_LENGTH, y: pc.y + (pc.y - pb.y) * HAND_LENGTH }]);
+  }
+  const reach = joints * ARM_WIDTH * ARM_SKIN_REACH;
+  const onArm = (x: number, y: number) => arms.some(([a, b]) => {
+    const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / Math.max(1, dx * dx + dy * dy)));
+    return Math.hypot(x - a.x - dx * t, y - a.y - dy * t) <= reach;
+  });
+  for (let i = 0; i < human.length; i++) {
+    if (human[i] !== BODY_SKIN) continue;
+    const x = i % w, y = Math.floor(i / w);
+    parts[i] = y < h && onArm(x, y) ? ARM_PART : y > hips ? LEG_PART : NECK_PART;
+  }
+  return parts;
+}
+
+/** For each part of the model's bare skin, how much each colour is to be scaled for it to be the wearer's: the same
+ * part of theirs, when their photo shows enough of it; else their nearest part that it does (their arms for their
+ * legs, their neck and chest for their arms...), else their face. Each against that part of the model's own skin
+ * (else all of it). Indexed by part; null when there's nothing to compare. */
+function skinGains(target: Img, targetParse: Parse, parts: Uint8Array, user: Img, userParse: Parse): (number[] | null)[] | null {
+  const userParts = skinParts(userParse);
+  const faceSize = (parse: Parse) => { let n = 0; for (const kind of parse.human) if (kind === FACE) n++; return n; };
+  const toneOf = (image: Img, of: Uint8Array, part: number, least: number) => {
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let i = 0; i < of.length; i++) {
+      if (of[i] !== part) continue;
+      sum[0] += image.data[i * 4]; sum[1] += image.data[i * 4 + 1]; sum[2] += image.data[i * 4 + 2];
+      n++;
+    }
+    return n && n >= least ? sum.map((v) => v / n) : null;
+  };
+  const userLeast = Math.max(1, faceSize(userParse) * PART_ENOUGH), modelLeast = Math.max(1, faceSize(targetParse) * PART_ENOUGH);
+  const userFace = meanOf(user, userParse, FACE);
+  const modelAll = meanOf(target, targetParse, BODY_SKIN);
+  const nearest: Record<number, number[]> = { [NECK_PART]: [NECK_PART, ARM_PART, LEG_PART], [ARM_PART]: [ARM_PART, NECK_PART, LEG_PART], [LEG_PART]: [LEG_PART, ARM_PART, NECK_PART] };
+  const gains: (number[] | null)[] = [null, null, null, null];
+  let any = false;
+  for (const part of [NECK_PART, ARM_PART, LEG_PART]) {
+    let want: number[] | null = null;
+    for (const other of nearest[part]) { want = toneOf(user, userParts, other, userLeast); if (want) break; }
+    want ??= userFace;
+    const own = toneOf(target, parts, part, modelLeast) ?? modelAll;
+    if (!want || !own) continue;
+    gains[part] = want.map((v, c) => Math.max(1 / MOST_TONE_CHANGE, Math.min(MOST_TONE_CHANGE, v / Math.max(1, own[c]))));
+    any = true;
+  }
+  return any ? gains : null;
 }
 
 /** The mean colour of a parse class's pixels in an image */
@@ -431,17 +516,178 @@ function fillRoomAbove(out: Img, human: Uint8Array, holes: Uint8Array, pad: numb
   }
 }
 
+/**
+ * A model wearing the garment given the wearer's figure: how wide they are with their arms, edge to edge, at their
+ * shoulders, bust, waist and hips (figureOf), each for the size of their face (a head is much the same size on
+ * everyone: a stout figure, and full arms, are wider for it), made the wearer's; their head and neck as they are,
+ * blending down to the shoulders; below the hips (a skirt there hides theirs) halfway between the waist's change and
+ * the hips', on down, so a skirt keeps its flare, in proportion. Each row of them is drawn in or out about their
+ * middle, the background beside them drawn along with them, fading out: nothing to fill. Null when either can't
+ * be measured (no face, shoulders or hips), or there's nothing to change.
+ */
+export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Parse): { image: Img; parse: Parse } | null {
+  const theirs = bodyWidths(targetParse);
+  const tl = point(targetParse, LEFT_SHOULDER), tr = point(targetParse, RIGHT_SHOULDER);
+  if (!theirs || !tl || !tr) return null;
+  const modelJoints = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+  const modelFigure = figureOf(targetParse), wearerFigure = figureOf(userParse);
+  if (!modelFigure || !wearerFigure || modelJoints < 2) return null;
+  const ratio = (k: number) => Math.max(FIT_LEAST, Math.min(FIT_MOST, (wearerFigure.widths[k] / wearerFigure.unit) / (modelFigure.widths[k] / modelFigure.unit)));
+  // (Their neck as it is, from their face's bottom; then their shoulders and arms, bust, waist; at the hips, a
+  // flared skirt hides theirs: halfway between the waist's and the hips')
+  const stops: { y: number; f: number }[] = [{ y: modelFigure.neck, f: 1 }];
+  for (let k = 0; k < FIGURE_LEVELS.length; k++) {
+    const f = k === FIGURE_LEVELS.length - 1 ? (ratio(k) + ratio(k - 1)) / 2 : ratio(k);
+    if (modelFigure.rows[k] > stops[stops.length - 1].y) stops.push({ y: modelFigure.rows[k], f });
+  }
+  if (stops.length < 3) return null;
+  stops.sort((a, b) => a.y - b.y);
+  const { width, height } = target;
+  const rows = new Float64Array(height);
+  for (let y = 0; y < height; y++) {
+    if (y <= stops[0].y) { rows[y] = 1; continue; }
+    let f = stops[stops.length - 1].f;
+    for (let k = 1; k < stops.length; k++) {
+      if (y <= stops[k].y) {
+        // (Eased between the measures: no sharp bend at each)
+        const t = (y - stops[k - 1].y) / Math.max(1, stops[k].y - stops[k - 1].y), eased = t * t * (3 - 2 * t);
+        f = stops[k - 1].f + (stops[k].f - stops[k - 1].f) * eased;
+        break;
+      }
+    }
+    rows[y] = f;
+  }
+  if (rows.every((f) => Math.abs(f - 1) < 0.01)) return null;
+  // (Their middle across each row: from between their shoulders to between their hips, and on down from there)
+  const middleAt = (y: number) => {
+    const t = Math.max(0, Math.min(1, (y - theirs.top.y) / theirs.span));
+    return theirs.top.x + (theirs.low.x - theirs.top.x) * t;
+  };
+  const moved = (x: number, y: number) => { const m = middleAt(y); return (x - m) * (rows[Math.max(0, Math.min(height - 1, Math.round(y)))] - 1); };
+  // Their arms moved whole, not row by row (that would bend them): each as far as their body beside its shoulder
+  // went there, and beside its wrist there, in a straight line between; as much thicker or thinner all along as
+  // their shoulders and upper arms were made
+  const parts = skinParts(targetParse);
+  const thicker = stops.length > 1 ? stops[1].f : 1;
+  const armAt: ((y: number) => number)[] = [];
+  for (const [s, w] of [[LEFT_SHOULDER, 15], [RIGHT_SHOULDER, 16]]) {
+    const ps = point(targetParse, s), pw = point(targetParse, w) ?? point(targetParse, s === LEFT_SHOULDER ? 13 : 14);
+    if (!ps || !pw || pw.y <= ps.y) { armAt.push((y) => moved(ps ? ps.x : middleAt(y), y)); continue; }
+    const top = moved(ps.x, ps.y), low = moved(pw.x, pw.y);
+    armAt.push((y) => top + (low - top) * Math.max(0, Math.min(1, (y - ps.y) / (pw.y - ps.y))));
+  }
+  // (Which arm is on which side of the photo: by their shoulders)
+  const ls = point(targetParse, LEFT_SHOULDER), rs = point(targetParse, RIGHT_SHOULDER);
+  const leftArm = ls && rs && ls.x > rs.x ? 1 : 0;
+  const image: Img = { width, height, data: new Uint8ClampedArray(target.data) };
+  const human = new Uint8Array(targetParse.human);
+  const reach = modelJoints * DRAG_REACH;
+  for (let y = 0; y < height; y++) {
+    const f = rows[y];
+    if (f === 1) continue;
+    const row = y * width, m = middleAt(y);
+    // (The row's body, without their arms: where it ends; and their arm either side of it, beside it)
+    let bodyLeft = -1, bodyRight = -1;
+    for (let x = 0; x < width; x++) {
+      const kind = targetParse.human[row + x];
+      if ((kind === CLOTHES || kind === BODY_SKIN || kind === FACE) && parts[row + x] !== ARM_PART) { if (bodyLeft < 0) bodyLeft = x; bodyRight = x; }
+    }
+    if (bodyLeft < 0) continue;
+    const armRun = (from: number, to: number) => {
+      let a = -1, b = -1;
+      for (let x = from; x <= to; x++) if (parts[row + x] === ARM_PART) { if (a < 0) a = x; b = x; }
+      return a < 0 ? null : { a, b };
+    };
+    const la = bodyLeft > 0 ? armRun(0, bodyLeft - 1) : null, ra = bodyRight < width - 1 ? armRun(bodyRight + 1, width - 1) : null;
+    // (Where each point goes: from where it was)
+    const points: [number, number][] = [];
+    const arm = (run: { a: number; b: number }, d: number) => {
+      const c = (run.a + run.b) / 2;
+      points.push([run.a, c + (run.a - c) * thicker + d], [run.b, c + (run.b - c) * thicker + d]);
+    };
+    const outerLeft = la ? la.a : bodyLeft, outerRight = ra ? ra.b : bodyRight;
+    const leftShift = la ? armAt[leftArm](y) + (la.a - (la.a + la.b) / 2) * (thicker - 1) : (bodyLeft - m) * (f - 1);
+    const rightShift = ra ? armAt[1 - leftArm](y) + (ra.b - (ra.a + ra.b) / 2) * (thicker - 1) : (bodyRight - m) * (f - 1);
+    points.push([0, 0], [outerLeft - Math.max(reach, Math.abs(leftShift) * 2), outerLeft - Math.max(reach, Math.abs(leftShift) * 2)]);
+    if (la) arm(la, armAt[leftArm](y));
+    points.push([bodyLeft, m + (bodyLeft - m) * f], [bodyRight, m + (bodyRight - m) * f]);
+    if (ra) arm(ra, armAt[1 - leftArm](y));
+    const beyond = outerRight + Math.max(reach, Math.abs(rightShift) * 2);
+    points.push([beyond, beyond], [width - 1, width - 1]);
+    // (In order, both ways: a point that would cross another left out)
+    points.sort((p, q) => p[0] - q[0]);
+    const knots: [number, number][] = [];
+    for (const [from, to] of points) {
+      if (to < 0 || to > width - 1 || from < 0 || from > width - 1) continue;
+      if (knots.length && (to <= knots[knots.length - 1][0] || from <= knots[knots.length - 1][1])) continue;
+      knots.push([to, from]);
+    }
+    if (knots.length < 2) continue;
+    let k = 1;
+    for (let x = 0; x < width; x++) {
+      while (k < knots.length - 1 && x > knots[k][0]) k++;
+      const [t0, f0] = knots[k - 1], [t1, f1] = knots[k];
+      const src = Math.max(0, Math.min(width - 1, f0 + ((x - t0) * (f1 - f0)) / Math.max(1e-6, t1 - t0)));
+      const x0 = Math.floor(src), x1 = Math.min(width - 1, x0 + 1), t = src - x0;
+      for (let c = 0; c < 4; c++) image.data[(row + x) * 4 + c] = target.data[(row + x0) * 4 + c] * (1 - t) + target.data[(row + x1) * 4 + c] * t;
+      human[row + x] = targetParse.human[row + Math.round(src)];
+    }
+  }
+  // (Their joints moved with them: their arms' with their arms)
+  const pose = targetParse.pose?.map((p, index) => {
+    if (!p) return p;
+    const y = p.y * height;
+    const side = [11, 13, 15, 17, 19, 21].includes(index) ? 0 : [12, 14, 16, 18, 20, 22].includes(index) ? 1 : -1;
+    if (side >= 0 && index > 12) return { ...p, x: (p.x * width + armAt[side](y)) / width };
+    return { ...p, x: (p.x * width + moved(p.x * width, y)) / width };
+  }) ?? null;
+  return { image, parse: { width, height, human, pose } };
+}
+
+/** Someone's figure: how wide they are with their arms, edge to edge (their bare skin and clothes; not their hair,
+ * or a bag), at each of FIGURE_LEVELS, each the median of the rows round it; and what it's measured by, their
+ * face's size (its width, and their eyes' span for it, together). Null without their face, shoulders and hips. */
+function figureOf(parse: Parse): { unit: number; neck: number; rows: number[]; widths: number[] } | null {
+  const box = faceBox(parse);
+  const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER), hl = point(parse, LEFT_HIP), hr = point(parse, RIGHT_HIP);
+  if (!box || !sl || !sr || !hl || !hr) return null;
+  const le = point(parse, LEFT_EYE), re = point(parse, RIGHT_EYE);
+  const faceWidth = box.right - box.left + 1, eyes = le && re ? Math.hypot(re.x - le.x, re.y - le.y) * FACE_PER_EYES : 0;
+  const unit = eyes > 2 ? (faceWidth + eyes) / 2 : faceWidth;
+  const top = (sl.y + sr.y) / 2, span = (hl.y + hr.y) / 2 - top;
+  if (span <= 4) return null;
+  const { width: w, height: h, human } = parse;
+  const across = (y: number) => {
+    if (y < 0 || y >= h) return 0;
+    let left = -1, right = -1;
+    for (let x = 0; x < w; x++) { const kind = human[y * w + x]; if (kind === BODY_SKIN || kind === CLOTHES) { if (left < 0) left = x; right = x; } }
+    return left < 0 ? 0 : right - left + 1;
+  };
+  const band = Math.max(2, Math.round(span * FIGURE_BAND));
+  const rows: number[] = [], widths: number[] = [];
+  for (const t of FIGURE_LEVELS) {
+    const y = Math.round(top + span * t), seen: number[] = [];
+    for (let k = y - band; k <= y + band; k++) seen.push(across(k));
+    seen.sort((a, b) => a - b);
+    const width = seen[Math.floor(seen.length / 2)];
+    if (width < 2) return null;
+    rows.push(y);
+    widths.push(width);
+  }
+  return { unit, neck: box.bottom, rows, widths };
+}
+
 export function replaceModelHead(target: Img, targetParse: Parse, user: Img, userParse: Parse, nudge: Nudge = { x: 0, y: 0 }, size = 1): Img | null {
   const to = faceFrame(targetParse), from = faceFrame(userParse);
   if (!to || !from) return null;
   const out: Img = { width: target.width, height: target.height, data: new Uint8ClampedArray(target.data) };
   const count = target.width * target.height;
   // The model's skin given the wearer's tone (their faces' colours compared)
-  const userTone = meanOf(user, userParse, FACE), modelTone = meanOf(target, targetParse, FACE);
-  if (userTone && modelTone) {
-    const gain = userTone.map((v, c) => Math.max(1 / MOST_TONE_CHANGE, Math.min(MOST_TONE_CHANGE, v / Math.max(1, modelTone[c]))));
+  const parts = skinParts(targetParse), gains = skinGains(target, targetParse, parts, user, userParse);
+  if (gains) {
     for (let i = 0; i < count; i++) {
-      if (targetParse.human[i] !== BODY_SKIN) continue;
+      const gain = gains[parts[i]];
+      if (!gain) continue;
       for (let c = 0; c < 3; c++) out.data[i * 4 + c] = out.data[i * 4 + c] * gain[c];
     }
   }
@@ -1410,23 +1656,32 @@ function paintShoulders(out: Img, garment: Img, layout: NonNullable<ReturnType<t
 }
 
 /** The wearer's bust, waist and hips in their photo: for each, the row (in the photo's pixels) and the width across
- * their body there. Each side is measured out from their middle, to the background or to their arm, and the wider
- * half taken for both: a hand on one hip, or an arm in front of one side, doesn't make them narrower. Null without
- * their shoulders and hips. */
+ * their body there. Measured out from their middle to the background, their arms and hands stepped over (bare skin
+ * near their arms' lines, or out past their clothes); a side with an arm across it, in front of them, not trusted:
+ * the other side's, twice. Rows near one that can't be measured are skipped. Null without their shoulders and hips. */
 export function bodyMeasurements(parse: Parse): { bust: { y: number; width: number } | null; waist: { y: number; width: number } | null; hips: { y: number; width: number } | null } | null {
   const body = bodyWidths(parse);
   if (!body) return null;
-  const { top, span, widthAt } = body;
-  const pick = (from: number, to: number, widest: boolean) => {
+  const { top, span, widthAt, joints } = body;
+  // (Rows near one that can't be measured (an arm across them) not trusted either: the arm's edge)
+  const near = Math.max(1, Math.round(joints * UNSURE_NEAR));
+  const sure = (y: number, clear: boolean) => {
+    for (let k = y - near; k <= y + near; k++) if (widthAt(k, clear) === null) return null;
+    return widthAt(y, clear);
+  };
+  const pick = (from: number, to: number, widest: boolean, least = 0) => {
     let best: { y: number; width: number } | null = null;
     for (let y = Math.round(top.y + span * from); y <= Math.round(top.y + span * to); y++) {
-      const width = widthAt(y);
-      if (width === null) continue;
+      // (The waist only where no arm touches it: an arm beside it or across it makes it look narrower)
+      const width = sure(y, !widest);
+      if (width === null || width < least) continue;
       if (!best || (widest ? width > best.width : width < best.width)) best = { y, width };
     }
     return best;
   };
-  return { bust: pick(BUST_FROM, BUST_TO, true), waist: pick(WAIST_FROM, WAIST_TO, false), hips: pick(HIPS_FROM, HIPS_TO, true) };
+  // (A waist far narrower than the bust is an arm across it, mismeasured)
+  const bust = pick(BUST_FROM, BUST_TO, true);
+  return { bust, waist: pick(WAIST_FROM, WAIST_TO, false, bust ? bust.width * WAIST_LEAST : 0), hips: pick(HIPS_FROM, HIPS_TO, true) };
 }
 
 /** The wearer's width across their body at any row of their photo (null where their middle isn't them: between
@@ -1434,7 +1689,23 @@ export function bodyMeasurements(parse: Parse): { bust: { y: number; width: numb
 function bodyWidths(parse: Parse) {
   const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER), hl = point(parse, LEFT_HIP), hr = point(parse, RIGHT_HIP);
   if (!sl || !sr || !hl || !hr) return null;
-  const { width: w, height: h, human } = parse;
+  const { width: w, height: h } = parse;
+  // (Holes in them the parse missed, not joined to the photo's edges: their clothes)
+  const human = new Uint8Array(parse.human);
+  {
+    const outside = new Uint8Array(human.length), queue: number[] = [];
+    const seed = (i: number) => { if (!human[i] && !outside[i]) { outside[i] = 1; queue.push(i); } };
+    for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+    while (queue.length) {
+      const i = queue.pop()!, x = i % w;
+      if (i >= w) seed(i - w);
+      if (i < (h - 1) * w) seed(i + w);
+      if (x > 0) seed(i - 1);
+      if (x < w - 1) seed(i + 1);
+    }
+    for (let i = 0; i < human.length; i++) if (!human[i] && !outside[i]) human[i] = CLOTHES;
+  }
   const top = { x: (sl.x + sr.x) / 2, y: (sl.y + sr.y) / 2 }, low = { x: (hl.x + hr.x) / 2, y: (hl.y + hr.y) / 2 };
   const span = low.y - top.y;
   if (span <= 4) return null;
@@ -1446,21 +1717,61 @@ function bodyWidths(parse: Parse) {
   for (const [a, b, c] of [[LEFT_SHOULDER, 13, 15], [RIGHT_SHOULDER, 14, 16]]) {
     const pa = point(parse, a), pb = point(parse, b), pc = point(parse, c);
     if (pa && pb) arms.push([pa, pb]);
-    if (pb && pc) arms.push([pb, pc]);
+    if (pb && pc) {
+      arms.push([pb, pc]);
+      // (The hand, on past the wrist)
+      arms.push([pc, { x: pc.x + (pc.x - pb.x) * HAND_LENGTH, y: pc.y + (pc.y - pb.y) * HAND_LENGTH }]);
+    }
   }
-  const onArm = (x: number, y: number) => arms.some(([a, b]) => {
-    const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / Math.max(1, dx * dx + dy * dy)));
-    return Math.hypot(x - a.x - dx * t, y - a.y - dy * t) <= armHalf;
-  });
-  const widthAt = (y: number) => {
-    const t = (y - top.y) / span, middle = Math.round(top.x + (low.x - top.x) * Math.max(0, Math.min(1, t)));
-    if (y < 0 || y >= h || middle < 0 || middle >= w || !human[y * w + middle]) return null;
-    let left = 0, right = 0;
-    while (middle - left - 1 >= 0 && human[y * w + middle - left - 1] && !onArm(middle - left - 1, y)) left++;
-    while (middle + right + 1 < w && human[y * w + middle + right + 1] && !onArm(middle + right + 1, y)) right++;
-    return 2 * Math.max(left, right) + 1;
+  const wrists = [point(parse, 15), point(parse, 16)].filter((p): p is Point => Boolean(p));
+  // (Bare skin near their arm's line: their arm's, not their body's. Clothes never: a garment's side beside a
+  // hanging arm is its body)
+  const onArm = (x: number, y: number) => {
+    if (human[y * w + x] !== BODY_SKIN) return false;
+    const reach = armHalf * ARM_SKIN_REACH;
+    if (wrists.some((p) => Math.hypot(x - p.x, y - p.y) <= joints * ARM_WIDTH * HAND_REACH)) return true;
+    return arms.some(([a, b]) => {
+      const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / Math.max(1, dx * dx + dy * dy)));
+      return Math.hypot(x - a.x - dx * t, y - a.y - dy * t) <= reach;
+    });
   };
-  return { top, low, span, widthAt };
+  // (clear: only where no arm or hand touches them, either side)
+  const widthAt = (y: number, clear = false) => {
+    const t = (y - top.y) / span, middle = Math.round(top.x + (low.x - top.x) * Math.max(0, Math.min(1, t)));
+    if (y < 0 || y >= h || middle < 0 || middle >= w) return null;
+    // (Out from the middle over them, to the background: their arms and hands, in front of them or beside them,
+    // stepped over, not counted; their edge the last of them that isn't arm)
+    // (A side with their arm across it, in front of them, isn't measured: who knows what's under it)
+    // (Bare skin out past their clothes, on a side: their arm or hand beside them too)
+    // (A short gap, the parse's miss, stepped over if they go on past it)
+    const gap = Math.max(2, Math.round(joints * BODY_GAP));
+    const goesOn = (x: number, step: number) => {
+      for (let k = 1; k <= gap; k++) { const n = x + step * k; if (n < 0 || n >= w) return false; if (human[y * w + n]) return true; }
+      return false;
+    };
+    // (Their middle a gap too, if it's a short one with them either side)
+    if (!human[y * w + middle] && !(goesOn(middle, -1) && goesOn(middle, 1))) return null;
+    const side = (step: number) => {
+      let edge = 0, crossed = false, onIt = false, clothed = false;
+      for (let d = 1, x = middle + step; x >= 0 && x < w; d++, x += step) {
+        const kind = human[y * w + x];
+        if (!kind) { if (goesOn(x, step)) continue; break; }
+        if (onArm(x, y) || (clothed && kind === BODY_SKIN)) { onIt = true; continue; }
+        if (onIt) crossed = true;
+        if (kind === CLOTHES) clothed = true;
+        edge = d;
+      }
+      if (clear && onIt) return -1;
+      return crossed || onArm(middle, y) ? 0 : edge;
+    };
+    // (Both sides seen: across them; one hidden: the other, twice)
+    const left = side(-1), right = side(1);
+    if (left < 0 || right < 0) return null;
+    if (left > 0 && right > 0) return left + right + 1;
+    const half = Math.max(left, right);
+    return half > 0 ? 2 * half + 1 : null;
+  };
+  return { top, low, span, joints, widthAt, middleOf: (y: number) => Math.round(top.x + (low.x - top.x) * Math.max(0, Math.min(1, (y - top.y) / span))) };
 }
 
 /**

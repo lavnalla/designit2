@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
+import { fitModelToWearer, hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 import { watermarkedCopy } from "../lib/watermark";
 
@@ -133,13 +133,16 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
           setStatus("Looking at the garment…");
           const shop = await parsedPhoto(photoSrc);
           if (cancelled) return;
+          // (The model given the wearer's figure first: bust, waist, hips and arms, the garment with them)
+          const fitted = hasPerson(shop.parse) || hasBody(shop.parse) ? fitModelToWearer(shop.image, shop.parse, user.parse) : null;
+          const model = fitted ?? shop;
           if (hasPerson(shop.parse)) {
             setStatus("Fitting the garment to you…");
-            result = replaceModelHead(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
+            result = replaceModelHead(model.image, model.parse, user.image, user.parse, nudge, garmentSize);
           } else if (hasBody(shop.parse)) {
             // (A model with their face cropped off: the head on their shoulders)
             setStatus("Fitting the garment to you…");
-            result = headOnHeadlessModel(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
+            result = headOnHeadlessModel(model.image, model.parse, user.image, user.parse, nudge, garmentSize);
           }
         }
         // No one wearing it: the head above the garment
