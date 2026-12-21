@@ -35,20 +35,20 @@ const render = (props, queryMode = null) => {
   return renderToStaticMarkup(React.createElement(module.exports.default, props));
 };
 
-test("Studio photo entry opens the face try-on on the rendered design and its mask, the fitted one offered too", () => {
+test("Studio photo entry opens the try-on on the rendered design and its mask, with no other way to choose", () => {
   const html = render({ embedded: true, initialMode: "photo", selectedImageSrc: "studio-render.png", partMaskSrc: "studio-regions.png" });
   assert.match(html, /id="tryon-tab-photo"[^>]*aria-selected="true"/);
   assert.match(html, /data-preview="face" data-garment="studio-render.png" data-mask="studio-regions.png"/);
   assert.doesNotMatch(html, /data-camera/);
-  assert.match(html, /aria-label="Photo try-on way"[\s\S]*The garment fitted on my photo/);
+  assert.doesNotMatch(html, /radiogroup|fitted on my photo/);
   assert.doesNotMatch(html, /data-preview="live"|<main|Open design editor/);
 });
 
-test("Studio webcam entry selects Live: the face try-on by camera, on the same design and mask", () => {
+test("Studio webcam entry selects Live: the try-on by camera, on the same design and mask", () => {
   const html = render({ embedded: true, initialMode: "live", selectedImageSrc: "studio-render.png", partMaskSrc: "studio-regions.png" });
   assert.match(html, /id="tryon-tab-live"[^>]*aria-selected="true"/);
   assert.match(html, /data-preview="face" data-camera="yes" data-garment="studio-render.png" data-mask="studio-regions.png"/);
-  assert.match(html, /aria-label="Live try-on way"[\s\S]*The garment on my camera/);
+  assert.doesNotMatch(html, /radiogroup|on my camera/);
   assert.doesNotMatch(html, /data-preview="photo"/);
 });
 

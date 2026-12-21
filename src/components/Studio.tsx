@@ -16,6 +16,7 @@ import type { NextConfig } from "next";
 import { SubmissionModal } from "./SubmissionModal";
 import { pickFabricSwatch, synthesizeFabricImage } from "../lib/fabricSynthesis";
 import { renderSketch } from "../lib/sketchRender";
+import { addWatermark } from "../lib/watermark";
 import { renderJewelry } from "../lib/jewelryRender";
 import { adminHeaders } from "../lib/adminAuth";
 import { fashionModelError, parseFashionClasses } from "../lib/garmentSegmenter";
@@ -26,6 +27,7 @@ import { fabricRegionAt } from "../lib/fabricRegion";
 import { isGarmentClass } from "../lib/photoTryOn";
 import BodySilhouetteView from "./BodySilhouetteView";
 import MobileScrollbars, { SCROLLBAR_SCREENS } from "./MobileScrollbars";
+import { METALLIC_COLORS, fillGaps, findGaps, hexToRgb as colorHexToRgb, replaceColor, rgbToHex, type Rgb } from "../lib/colorReplace";
 
 // How far apart (in workspace pixels) the dots around an object added to the workspace are
 // The four corners of a picture: its outline (clip) dots, which aren't shown; the dots shown are the ones the user
@@ -423,8 +425,9 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
           ?.id ||
         null;
 
-      const selectedShapeForTryOn = selectedShapeId
-        ? workspaceShapes.find((s) => s.id === selectedShapeId) || null
+      // (The design being tried on: the one selected, else the newest picture; with its group, if it's in one)
+      const selectedShapeForTryOn = targetShapeId
+        ? workspaceShapes.find((s) => s.id === targetShapeId) || null
         : null;
 
       const selectedGroupIds = new Set<string>();
@@ -481,6 +484,16 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                 svgEl.querySelector(
                   `[data-shape-id="${id}"]`,
                 ) as SVGGraphicsElement | null,
+            )
+            // (And everything else in the groups, drawn strokes too: a sleeve drawn beside a picture isn't cut off)
+            .concat(
+              Array.from(selectedGroupIds).flatMap((groupId) =>
+                Array.from(
+                  svgEl.querySelectorAll<SVGGraphicsElement>(
+                    `g[data-group-id="${CSS.escape(groupId)}"]`,
+                  ),
+                ),
+              ),
             )
             .filter((el): el is SVGGraphicsElement => !!el)
             .map((el) => el.getBoundingClientRect())
@@ -1332,6 +1345,13 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
   const [selectedClothType, setSelectedClothType] = useState<string>("solid");
   const [pickColorMode, setPickColorMode] = useState<boolean>(false);
   const [pickThreshold, setPickThreshold] = useState<number>(12);
+  // The colour replacement being chosen: the shape, where it was clicked, the colour there, the new colour, and
+  // whether its other shades change too (each to the same shade of the new colour). gap: a see-through spot was
+  // clicked, to be filled (all: every gap in the shape, not just that one; blend: from the colours round it)
+  const [colorSwap, setColorSwap] = useState<{
+    shapeId: string; x?: number; y?: number; picked: string; target: string; shades: boolean; onlyPart: boolean;
+    gap?: { all: boolean; blend: boolean };
+  } | null>(null);
   const [showColorPanel, setShowColorPanel] = useState(false);
   const [showFabricDropdown, setShowFabricDropdown] = useState(false);
   const [showPenStrokeDropdown, setShowPenStrokeDropdown] = useState(false);
@@ -1642,7 +1662,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
       setWorkspaceShapes((prev) => [
         ...prev,
         {
-          id: `s-${Date.now()}`,
+          id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           img: article.imageDataUrl,
           ...(article.jewellery
             ? { wearable: "jewellery" as const }
@@ -6862,6 +6882,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
 
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(url);
+      addWatermark(canvas);
       const mime = type === "jpg" ? "image/jpeg" : "image/png";
       const dataUrl = canvas.toDataURL(mime);
       console.log("[downloadImage] created dataUrl", dataUrl.substring(0, 40));
@@ -7118,16 +7139,19 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
     return { r: (bigint >> 16) & 255, g: (bigint >> 8) & 255, b: bigint & 255 };
   };
 
-  // Replace sampled color in a shape's image with a new color (within pickThreshold)
+  // Replace sampled color in a shape's image with a new color (within pickThreshold). Without a new colour: the
+  // colour clicked is found and the colour window opened, to choose one
   const replaceColorInShape = useCallback(
-    async (shapeId: string, pickX?: number, pickY?: number) => {
+    async (
+      shapeId: string, pickX?: number, pickY?: number, target?: Rgb, shades = false, from?: Rgb,
+      gapFill?: { all: boolean; colour: Rgb | null }, onlyPart = false,
+    ) => {
       const shape = workspaceShapes.find((s) => s.id === shapeId);
       if (!shape) {
         alert("Shape not found");
         return;
       }
       try {
-        saveForUndo();
         const img = new Image();
         img.crossOrigin = "anonymous";
         await new Promise((resolve, reject) => {
@@ -7161,40 +7185,37 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
         imgY = Math.max(0, Math.min(h - 1, imgY));
 
         const pickData = ctx.getImageData(imgX, imgY, 1, 1).data;
-        const tr = pickData[0],
-          tg = pickData[1],
-          tb = pickData[2];
+        const picked = { r: pickData[0], g: pickData[1], b: pickData[2] };
 
-        // Ask user for replacement color (simple prompt for now)
-        const targetHex = prompt("Enter replacement hex color (e.g. #FF00AA)");
-        if (!targetHex) return;
-        const rgb = hexToRgb(targetHex.trim());
-        if (!rgb) {
-          alert("Invalid color");
+        // (No new colour yet: the window to choose one, the clicked colour shown; or, a see-through spot clicked,
+        // to fill the gaps)
+        if (!target && !gapFill) {
+          const seeThrough = pickData[3] < 128;
+          setColorSwap({
+            shapeId, x: pickX, y: pickY, picked: rgbToHex(picked), target: seeThrough ? METALLIC_COLORS[0].hex : rgbToHex(picked),
+            shades: false, onlyPart: true, gap: seeThrough ? { all: false, blend: true } : undefined,
+          });
           return;
         }
 
         const imageData = ctx.getImageData(0, 0, w, h);
-        const data = imageData.data;
-        const maxDist = Math.sqrt(255 * 255 * 3);
-        const thresh = (pickThreshold / 100) * maxDist;
-        const threshSq = thresh * thresh;
-
-        for (let i = 0; i < data.length; i += 4) {
-          const r = data[i],
-            g = data[i + 1],
-            b = data[i + 2];
-          const dr = r - tr,
-            dg = g - tg,
-            db = b - tb;
-          const distSq = dr * dr + dg * dg + db * db;
-          if (distSq <= threshSq) {
-            data[i] = rgb.r;
-            data[i + 1] = rgb.g;
-            data[i + 2] = rgb.b;
+        if (gapFill) {
+          const gaps = findGaps(imageData.data, w, h, gapFill.all ? undefined : { x: imgX, y: imgY });
+          if (!gaps || !gaps.some(Boolean)) {
+            alert("No gap found there. Right-click a see-through spot inside the shape.");
+            return;
           }
+          saveForUndo();
+          fillGaps(imageData.data, w, h, gaps, gapFill.colour);
+          ctx.putImageData(imageData, 0, 0);
+          const filledUrl = canvas.toDataURL("image/png");
+          setWorkspaceShapes((prev) => prev.map((s) => (s.id === shape.id ? { ...s, img: filledUrl } : s)));
+          return;
         }
-
+        if (!target) return;
+        saveForUndo();
+        // (The colour chosen to replace; the clicked one unless another was chosen)
+        replaceColor(imageData.data, from ?? picked, target, pickThreshold, shades, onlyPart ? { width: w, x: imgX, y: imgY } : undefined);
         ctx.putImageData(imageData, 0, 0);
         const newUrl = canvas.toDataURL("image/png");
         setWorkspaceShapes((prev) =>
@@ -8260,6 +8281,80 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
               <ProcessingHourglass message="Finding the fabric where you clicked…" dim={false} />
             </div>
           )}
+          {colorSwap && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4" onClick={() => setColorSwap(null)}>
+              <div role="dialog" aria-modal="true" aria-label="Replace color" className="w-full max-w-sm rounded-2xl bg-white p-5 text-sm text-slate-800 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+                <h3 className="mb-3 text-base font-bold">{colorSwap.gap ? "Fill gaps" : "Replace color"}</h3>
+                {colorSwap.gap && (
+                  <div className="mb-4 space-y-2">
+                    <p className="text-xs text-slate-600">You clicked a see-through spot. Gaps in the shape are filled; nothing else changes.</p>
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="gap-which" checked={!colorSwap.gap.all} onChange={() => setColorSwap({ ...colorSwap, gap: { ...colorSwap.gap!, all: false } })} />
+                      <span>Just the gap I clicked</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="gap-which" checked={colorSwap.gap.all} onChange={() => setColorSwap({ ...colorSwap, gap: { ...colorSwap.gap!, all: true } })} />
+                      <span>Every gap in this shape</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={colorSwap.gap.blend} onChange={(event) => setColorSwap({ ...colorSwap, gap: { ...colorSwap.gap!, blend: event.target.checked } })} />
+                      <span>Blend in the colors around it</span>
+                    </label>
+                  </div>
+                )}
+                {(!colorSwap.gap || !colorSwap.gap.blend) && (<>
+                <div className="mb-4 flex items-center gap-3">
+                  {!colorSwap.gap && (<>
+                  <label className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-600">From</span>
+                      <input type="color" value={colorSwap.picked} onChange={(event) => setColorSwap({ ...colorSwap, picked: event.target.value })}
+                        className="h-8 w-12 cursor-pointer rounded border border-slate-300" aria-label="Color to replace" />
+                  </label>
+                  <span aria-hidden>→</span>
+                  </>)}
+                  <label className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-600">To</span>
+                    <input type="color" value={colorSwap.target} onChange={(event) => setColorSwap({ ...colorSwap, target: event.target.value })}
+                      className="h-8 w-12 cursor-pointer rounded border border-slate-300" aria-label="New color" />
+                  </label>
+                </div>
+                <p className="mb-2 text-xs font-semibold text-slate-600">{colorSwap.gap ? "Metallics" : "Change metal to (click on the metal; its shine and shadows carry over)"}</p>
+                <div className="mb-4 flex flex-wrap gap-2">
+                  {METALLIC_COLORS.map(({ name, hex }) => (
+                    <button key={name} type="button" title={name} aria-label={name} onClick={() => setColorSwap(colorSwap.gap ? { ...colorSwap, target: hex } : { ...colorSwap, target: hex, shades: true })}
+                      className={`flex items-center gap-1 rounded-full border px-2 py-1 text-xs ${colorSwap.target.toLowerCase() === hex ? "border-slate-900 ring-2 ring-amber-400" : "border-slate-300"}`}>
+                      <span aria-hidden className="inline-block h-4 w-4 rounded-full" style={{ background: `linear-gradient(135deg, ${hex}, #ffffff 45%, ${hex} 70%, #555555)` }} />
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                </>)}
+                {!colorSwap.gap && (
+                <label className="mb-2 flex items-start gap-2">
+                  <input type="checkbox" className="mt-0.5" checked={colorSwap.onlyPart} onChange={(event) => setColorSwap({ ...colorSwap, onlyPart: event.target.checked })} />
+                  <span>Only the part I clicked (stops at edges, so stones and other parts keep their color)</span>
+                </label>
+                )}
+                {!colorSwap.gap && (
+                <label className="mb-4 flex items-start gap-2">
+                  <input type="checkbox" className="mt-0.5" checked={colorSwap.shades} onChange={(event) => setColorSwap({ ...colorSwap, shades: event.target.checked })} />
+                  <span>Also replace all similar colors, each shade to the same shade of the new color (dark green to dark blue, light green to light blue)</span>
+                </label>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setColorSwap(null)} className="rounded-lg border border-slate-300 px-4 py-2 font-semibold">Cancel</button>
+                  <button type="button" onClick={() => {
+                    const target = colorHexToRgb(colorSwap.target), from = colorHexToRgb(colorSwap.picked);
+                    if (colorSwap.gap) {
+                      void replaceColorInShape(colorSwap.shapeId, colorSwap.x, colorSwap.y, undefined, false, undefined,
+                        { all: colorSwap.gap.all, colour: colorSwap.gap.blend ? null : target });
+                    } else if (target && from) void replaceColorInShape(colorSwap.shapeId, colorSwap.x, colorSwap.y, target, colorSwap.shades, from, undefined, colorSwap.onlyPart);
+                    setColorSwap(null);
+                  }} className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-amber-200">{colorSwap.gap ? "Fill" : "Replace"}</button>
+                </div>
+              </div>
+            </div>
+          )}
           {contextMenu && (
             <div
               className="fixed z-[300] bg-white border border-slate-200 shadow-2xl rounded-2xl overflow-hidden py-1 min-w-[140px]"
@@ -9168,7 +9263,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                       setWorkspaceShapes((prev) => [
                         ...prev,
                         {
-                          id: `s-${Date.now()}`,
+                          id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                           img: selectedImage!,
                           dots: [
                             { id: `p1`, x: 0, y: 0 },

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
+import { watermarkedCopy } from "../lib/watermark";
 
 const imageTypes = "image/png,image/jpeg,image/webp";
 /** Where you're moved to at first, across (toward the picture's right) and down (less than 0: up), as shares of
@@ -105,43 +106,52 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
   // (Once a try-on's shown, it stays while the next is worked out: a camera's photos don't make it flicker)
   const [shown, setShown] = useState(false);
   useEffect(() => { if (done) setShown(true); }, [done]);
+  // (Each new try-on starts afresh, from the original photos: the sliders back where they start, the last one's
+  // picture gone. Not for the camera's own retakes: those are the same try-on)
+  const fresh = () => {
+    setNudge(DEFAULT_NUDGE);
+    setGarmentSize(1);
+    setShown(false);
+    setDone(false);
+  };
+  useEffect(() => { fresh(); }, [garmentSrc, photoSrc]);
 
   useEffect(() => {
     if (!personSrc || !garmentSrc) return;
     let cancelled = false;
     setDone(false);
     setError(null);
-    setStatus("Finding your face…");
+    setStatus("Looking at your photo…");
     void (async () => {
       try {
         const user = await parsedPhoto(personSrc);
         if (cancelled) return;
-        if (!hasPerson(user.parse)) throw new Error("Your face couldn't be found in your photo. Try a clear, front-facing photo.");
+        if (!hasPerson(user.parse)) throw new Error("You couldn't be found in your photo. Try a clear photo of you facing the camera.");
         let result: Img | null = null;
         // A model in the garment's photo: their head replaced
         if (photoSrc) {
-          setStatus("Looking for a model in the garment's photo…");
+          setStatus("Looking at the garment…");
           const shop = await parsedPhoto(photoSrc);
           if (cancelled) return;
           if (hasPerson(shop.parse)) {
-            setStatus("Putting your face on the model…");
+            setStatus("Fitting the garment to you…");
             result = replaceModelHead(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
           } else if (hasBody(shop.parse)) {
             // (A model with their face cropped off: the head on their shoulders)
-            setStatus("Putting your head on the model…");
+            setStatus("Fitting the garment to you…");
             result = headOnHeadlessModel(shop.image, shop.parse, user.image, user.parse, nudge, garmentSize);
           }
         }
         // No one wearing it: the head above the garment
         if (!result) {
-          setStatus("Putting your face above the garment…");
+          setStatus("Fitting the garment to you…");
           const mask = maskSrc ? await loadImage(maskSrc).catch(() => null) : null;
           const garment = pixelsOf(await loadImage(garmentSrc), mask);
           if (cancelled) return;
           result = garment && headOnGarment(garment, user.image, user.parse, garmentSize, nudge);
         }
         if (cancelled) return;
-        if (!result) throw new Error("The garment's neckline couldn't be found.");
+        if (!result) throw new Error("The garment couldn't be fitted. Try another photo of it.");
         const canvas = canvasRef.current;
         const context = canvas?.getContext("2d");
         if (!canvas || !context) return;
@@ -165,6 +175,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
       return;
     }
     setPersonName(file.name);
+    fresh();
     setPersonSrc(URL.createObjectURL(file));
   };
 
@@ -172,7 +183,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
-    link.href = canvas.toDataURL("image/png");
+    link.href = watermarkedCopy(canvas).toDataURL("image/png");
     link.download = "my-try-on.png";
     link.click();
   };
@@ -183,7 +194,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
     <div className="grid gap-4">
       {camera
         ? <CameraPhoto busy={busy} onPhoto={(src) => { setPersonName("From your camera"); setPersonSrc(src); }} />
-        : <PhotoButton title="Your photo" hint="your face and neck are used; it stays on this device" chosen={personName} onFile={(file) => choosePerson(file)} />}
+        : <PhotoButton title="Your photo" hint="it stays on this device" chosen={personName} onFile={(file) => choosePerson(file)} />}
       {onGarmentFile && <PhotoButton title="Garment photo" hint="a model wearing it, or the garment on its own" chosen={garmentName} onFile={(file) => {
         setGarmentName(file.name);
         setGarmentPending(true);

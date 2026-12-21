@@ -1,6 +1,7 @@
 import type { GarmentKind } from "./schema";
 import type { PreparedGarment } from "./garmentCv";
 import { refineProductMatte } from "./productMatte";
+import { addWatermark } from "../lib/watermark";
 
 export function copyPaintedOpenings(parts: Uint8ClampedArray): Uint8Array | null {
   const mask = new Uint8Array(parts.length / 4); let count = 0;
@@ -131,6 +132,7 @@ export function downloadPixels(data: Uint8ClampedArray, width: number, height: n
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not create the export canvas.");
   const pixels = context.createImageData(width, height); pixels.data.set(data); context.putImageData(pixels, 0, 0);
+  addWatermark(canvas);
   canvas.toBlob((blob) => {
     if (!blob) return;
     const url = URL.createObjectURL(blob), link = document.createElement("a");
