@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
+import { watermarkedCopy } from "../lib/watermark";
 
 const imageTypes = "image/png,image/jpeg,image/webp";
 /** Where you're moved to at first, across (toward the picture's right) and down (less than 0: up), as shares of
@@ -182,7 +183,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
     const canvas = canvasRef.current;
     if (!canvas) return;
     const link = document.createElement("a");
-    link.href = canvas.toDataURL("image/png");
+    link.href = watermarkedCopy(canvas).toDataURL("image/png");
     link.download = "my-try-on.png";
     link.click();
   };

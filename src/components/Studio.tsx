@@ -16,6 +16,7 @@ import type { NextConfig } from "next";
 import { SubmissionModal } from "./SubmissionModal";
 import { pickFabricSwatch, synthesizeFabricImage } from "../lib/fabricSynthesis";
 import { renderSketch } from "../lib/sketchRender";
+import { addWatermark } from "../lib/watermark";
 import { renderJewelry } from "../lib/jewelryRender";
 import { adminHeaders } from "../lib/adminAuth";
 import { fashionModelError, parseFashionClasses } from "../lib/garmentSegmenter";
@@ -1661,7 +1662,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
       setWorkspaceShapes((prev) => [
         ...prev,
         {
-          id: `s-${Date.now()}`,
+          id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           img: article.imageDataUrl,
           ...(article.jewellery
             ? { wearable: "jewellery" as const }
@@ -6881,6 +6882,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
 
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(url);
+      addWatermark(canvas);
       const mime = type === "jpg" ? "image/jpeg" : "image/png";
       const dataUrl = canvas.toDataURL(mime);
       console.log("[downloadImage] created dataUrl", dataUrl.substring(0, 40));
@@ -9261,7 +9263,7 @@ export function Studio({ onBack, designToOpen }: { onBack: () => void; designToO
                       setWorkspaceShapes((prev) => [
                         ...prev,
                         {
-                          id: `s-${Date.now()}`,
+                          id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                           img: selectedImage!,
                           dots: [
                             { id: `p1`, x: 0, y: 0 },

@@ -1,6 +1,7 @@
 "use client";
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import { createPortal } from "react-dom";
 import AdSlot from "./AdSlot";
 import { CommunityShowcase } from "./CommunityShowcase";
 import { cormorant } from "../lib/fonts";
@@ -113,12 +114,29 @@ function useWideMargin() {
   );
 }
 
+// (The dots demo opens big, in the middle of the page, when the home page is first shown: till it's shrunk or
+// closed, once a visit)
+let dotsIntroSeen = false;
+
 // A small screen playing the dots demo over and over (reshaping a picture in the studio), like a little window:
 // its title bar minimizes it (just the bar left), maximizes it (the video large in the middle of the page, with
 // its controls) or closes it (till the page is loaded again); the video itself opens the design editor. Where it
 // goes and how big it is come from className and style
 function DotsScreen({ className, style }: { className: string; style?: React.CSSProperties }) {
-  const [state, setState] = useState<"open" | "minimized" | "maximized" | "closed">("open");
+  const [state, setState] = useState<"open" | "minimized" | "maximized" | "closed">(() => (dotsIntroSeen ? "open" : "maximized"));
+  // (The big one goes on the page's body, over the whole window: inside the hero, a moved box around it would hold
+  // it in; so only once the page is in the browser)
+  const inBrowser = useSyncExternalStore(() => () => {}, () => true, () => false);
+  // (While it's big, the page behind it doesn't scroll)
+  useEffect(() => {
+    if (state !== "maximized") {
+      dotsIntroSeen = true;
+      return;
+    }
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = before; };
+  }, [state]);
   // (Esc shrinks the big one back)
   useEffect(() => {
     if (state !== "maximized") return;
@@ -200,7 +218,7 @@ function DotsScreen({ className, style }: { className: string; style?: React.CSS
           </Link>
         )}
       </div>
-      {state === "maximized" && (
+      {state === "maximized" && inBrowser && createPortal(
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm md:p-10"
           onClick={() => setState("open")}
@@ -209,7 +227,7 @@ function DotsScreen({ className, style }: { className: string; style?: React.CSS
             role="dialog"
             aria-modal="true"
             aria-label="Reshape with dots: demo video"
-            className="w-full max-w-5xl overflow-hidden rounded-2xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-2xl"
+            className="w-full max-w-6xl overflow-hidden rounded-2xl border-2 border-[#c9973b] bg-[#0f1a3a] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {titleBar(true)}
@@ -234,7 +252,8 @@ function DotsScreen({ className, style }: { className: string; style?: React.CSS
               </Link>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );
