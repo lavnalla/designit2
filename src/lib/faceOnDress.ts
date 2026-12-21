@@ -143,13 +143,14 @@ const HIPS_FROM = 0.85, HIPS_TO = 1.15;
 const FIT_LEAST = 0.75, FIT_MOST = 1.35;
 /** A garment's width at the bust more than this many times its shoulders' span takes in its sleeves: not measured there */
 const BUST_PAST_SHOULDERS = 1.1;
+/** A garment's body's edges are smoothed down it over this share of its shoulders' span */
+const EDGE_SMOOTH = 0.08;
+/** A garment's hem is in its lowest this share of its height: a curved hem's sides rising within it */
+const HEM_BAND = 0.25;
 /** Bare skin this many times an arm's half-width from its line is still the arm (its width guessed small) */
 const ARM_SKIN_REACH = 2;
 /** Rows this near (a share of the shoulder joints' span) to one that can't be measured aren't measured either */
 const UNSURE_NEAR = 0.05;
-/** Gaps across someone this narrow (a share of their shoulder joints' span), with them on past it, are the
- * parse's misses, measured over */
-const BODY_GAP = 0.3;
 /** A waist is at least this share of the bust's width */
 const WAIST_LEAST = 0.6;
 /** Beside someone made narrower or wider, the background is drawn along with them over this many of their shoulder
@@ -157,6 +158,10 @@ const WAIST_LEAST = 0.6;
 const DRAG_REACH = 0.5;
 /** A face is about this many times as wide as the span between the eyes */
 const FACE_PER_EYES = 2.5;
+/** A model's arms are made at most this much thinner, or thicker, for the wearer's */
+const ARM_LEAST = 0.6, ARM_MOST = 1.8;
+/** Where down an arm's piece its thickness is measured */
+const ARM_SAMPLES = [0.3, 0.4, 0.5, 0.6, 0.7];
 /** Where someone's figure is measured, across them and their arms: shares of the way from their shoulder joints
  * down to their hip joints (their upper arms and shoulders, their bust, their waist, their hips) */
 const FIGURE_LEVELS = [0.1, 0.35, 0.65, 1];
@@ -568,7 +573,12 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
   // went there, and beside its wrist there, in a straight line between; as much thicker or thinner all along as
   // their shoulders and upper arms were made
   const parts = skinParts(targetParse);
-  const thicker = stops.length > 1 ? stops[1].f : 1;
+  // (As thick as the wearer's own arms, for their face, when their photo shows them bare; else as their shoulders and
+  // upper arms were made)
+  const modelArm = armThickness(targetParse), wearerArm = armThickness(userParse);
+  const thicker = modelArm && wearerArm
+    ? Math.max(ARM_LEAST, Math.min(ARM_MOST, (wearerArm / wearerFigure.unit) / (modelArm / modelFigure.unit)))
+    : stops.length > 1 ? stops[1].f : 1;
   const armAt: ((y: number) => number)[] = [];
   for (const [s, w] of [[LEFT_SHOULDER, 15], [RIGHT_SHOULDER, 16]]) {
     const ps = point(targetParse, s), pw = point(targetParse, w) ?? point(targetParse, s === LEFT_SHOULDER ? 13 : 14);
@@ -581,7 +591,17 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
   const leftArm = ls && rs && ls.x > rs.x ? 1 : 0;
   const image: Img = { width, height, data: new Uint8ClampedArray(target.data) };
   const human = new Uint8Array(targetParse.human);
-  const reach = modelJoints * DRAG_REACH;
+  // (The background beside them drawn along over the same reach all down them: one that changed from row to row would
+  // ripple it. Far enough for the most any row's edge moves)
+  let shiftMost = 0;
+  for (let y = 0; y < height; y++) {
+    if (rows[y] === 1) continue;
+    let left = -1, right = -1;
+    for (let x = 0; x < width; x++) if (targetParse.human[y * width + x]) { if (left < 0) left = x; right = x; }
+    if (left < 0) continue;
+    shiftMost = Math.max(shiftMost, Math.abs(moved(left, y)), Math.abs(moved(right, y)), ...armAt.map((at) => Math.abs(at(y))));
+  }
+  const reach = Math.max(modelJoints * DRAG_REACH, shiftMost * 2 + 1);
   for (let y = 0; y < height; y++) {
     const f = rows[y];
     if (f === 1) continue;
@@ -606,13 +626,11 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
       points.push([run.a, c + (run.a - c) * thicker + d], [run.b, c + (run.b - c) * thicker + d]);
     };
     const outerLeft = la ? la.a : bodyLeft, outerRight = ra ? ra.b : bodyRight;
-    const leftShift = la ? armAt[leftArm](y) + (la.a - (la.a + la.b) / 2) * (thicker - 1) : (bodyLeft - m) * (f - 1);
-    const rightShift = ra ? armAt[1 - leftArm](y) + (ra.b - (ra.a + ra.b) / 2) * (thicker - 1) : (bodyRight - m) * (f - 1);
-    points.push([0, 0], [outerLeft - Math.max(reach, Math.abs(leftShift) * 2), outerLeft - Math.max(reach, Math.abs(leftShift) * 2)]);
+    points.push([0, 0], [outerLeft - reach, outerLeft - reach]);
     if (la) arm(la, armAt[leftArm](y));
     points.push([bodyLeft, m + (bodyLeft - m) * f], [bodyRight, m + (bodyRight - m) * f]);
     if (ra) arm(ra, armAt[1 - leftArm](y));
-    const beyond = outerRight + Math.max(reach, Math.abs(rightShift) * 2);
+    const beyond = outerRight + reach;
     points.push([beyond, beyond], [width - 1, width - 1]);
     // (In order, both ways: a point that would cross another left out)
     points.sort((p, q) => p[0] - q[0]);
@@ -642,6 +660,50 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
     return { ...p, x: (p.x * width + moved(p.x * width, y)) / width };
   }) ?? null;
   return { image, parse: { width, height, human, pose } };
+}
+
+/** How thick someone's bare arms are: across their skin (only their skin: not a garment or their body beside it),
+ * square to the arm, at points down each upper arm (where a full arm shows most), the skin's run nearest the arm's
+ * line at each (the line may lie at the arm's edge); each arm's median, the thicker arm's. Else their forearms'.
+ * Null with none bare. */
+function armThickness(parse: Parse): number | null {
+  const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER);
+  if (!sl || !sr) return null;
+  const search = Math.hypot(sr.x - sl.x, sr.y - sl.y) * ARM_WIDTH;
+  const skin = (x: number, y: number) => {
+    const ix = Math.round(x), iy = Math.round(y);
+    return ix >= 0 && iy >= 0 && ix < parse.width && iy < parse.height && parse.human[iy * parse.width + ix] === BODY_SKIN;
+  };
+  const across = (a: Point, b: Point) => {
+    const dx = b.x - a.x, dy = b.y - a.y, n = Math.hypot(dx, dy);
+    if (n < 4) return null;
+    const nx = -dy / n, ny = dx / n, seen: number[] = [];
+    for (const t of ARM_SAMPLES) {
+      const px = a.x + dx * t, py = a.y + dy * t;
+      // (The nearest skin to the line, either way)
+      let at: number | null = null;
+      for (let d = 0; d <= search && at === null; d++) {
+        if (skin(px + nx * d, py + ny * d)) at = d;
+        else if (skin(px - nx * d, py - ny * d)) at = -d;
+      }
+      if (at === null) continue;
+      let lo = at, hi = at;
+      while (hi - lo < n && skin(px + nx * (lo - 1), py + ny * (lo - 1))) lo--;
+      while (hi - lo < n && skin(px + nx * (hi + 1), py + ny * (hi + 1))) hi++;
+      seen.push(hi - lo + 1);
+    }
+    if (!seen.length) return null;
+    seen.sort((p, q) => p - q);
+    return seen[Math.floor(seen.length / 2)];
+  };
+  const upper: number[] = [], fore: number[] = [];
+  for (const [s, e, wr] of [[LEFT_SHOULDER, 13, 15], [RIGHT_SHOULDER, 14, 16]]) {
+    const ps = point(parse, s), pe = point(parse, e), pw = point(parse, wr);
+    if (ps && pe) { const v = across(ps, pe); if (v) upper.push(v); }
+    if (pe && pw) { const v = across(pe, pw); if (v) fore.push(v); }
+  }
+  if (upper.length) return Math.max(...upper);
+  return fore.length ? Math.max(...fore) : null;
 }
 
 /** Someone's figure: how wide they are with their arms, edge to edge (their bare skin and clothes; not their hair,
@@ -720,7 +782,14 @@ export function replaceModelHead(target: Img, targetParse: Parse, user: Img, use
   // (As big as the model's head: their face as wide as hers; else by the shoulders, else the eyes)
   const modelFace = faceBox(targetParse), userFace = faceBox(userParse);
   const byFace = modelFace && userFace ? (modelFace.right - modelFace.left + 1) / (userFace.right - userFace.left + 1) : null;
-  const scale = (byFace ?? (byShoulders ? targetJoints / userJoints : to.span / from.span)) / size;
+  // (Not by the faces alone: a model's face half hidden by her hair reads narrow, and her body made the wearer's
+  // only so far: by their shoulders' spans and their torsos' lengths too, shoulders to hips, all together)
+  const tlh = point(targetParse, LEFT_HIP), trh = point(targetParse, RIGHT_HIP), ulh = point(userParse, LEFT_HIP), urh = point(userParse, RIGHT_HIP);
+  const torso = (s1: Point | null, s2: Point | null, h1: Point | null, h2: Point | null) => s1 && s2 && h1 && h2 ? (h1.y + h2.y) / 2 - (s1.y + s2.y) / 2 : 0;
+  const targetTorso = torso(tl, tr, tlh, trh), userTorso = torso(ul, ur, ulh, urh);
+  const byTorso = targetTorso > 2 && userTorso > 2 ? targetTorso / userTorso : null;
+  const ways = [byFace, byShoulders ? targetJoints / userJoints : null, byTorso].filter((v): v is number => v !== null && v > 0);
+  const scale = (ways.length ? Math.exp(ways.reduce((sum, v) => sum + Math.log(v), 0) / ways.length) : to.span / from.span) / size;
   // (Moved by nudge: the shoulder joints' span about this many eye spans)
   // (Her body's middle: her neck's, its bare skin's round her shoulders' line, between them; else between them)
   const neck = byShoulders ? middleAcross(target.width, (tl.y + tr.y) / 2 - targetJoints * NECK_ROWS, (tl.y + tr.y) / 2, (x, y) => {
@@ -1405,11 +1474,14 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
       for (let y = Math.max(0, hipY); y < h; y++) {
         // (Their clothes' width, not their hands' beside them)
         // (Nor a hand's, taken for clothes: a hand's reach round each wrist)
-        for (let x = 0; x < w; x++) if (person[y * w + x] && userParse.human[y * w + x] !== BODY_SKIN && !byHand(x, y)) { if (firsts[y] < 0) firsts[y] = x; lasts[y] = x; }
+        // (Their clothes only: not their shoes, or a bag)
+        for (let x = 0; x < w; x++) if (person[y * w + x] && userParse.human[y * w + x] === CLOTHES && !byHand(x, y)) { if (firsts[y] < 0) firsts[y] = x; lasts[y] = x; }
         if (firsts[y] >= 0) lowest = y;
       }
       const near = Math.max(1, Math.round(joints * SPAN_NEAR));
       for (let y = Math.max(0, hipY); y <= lowest; y++) {
+        // (Only rows with their clothes in them: below a skirt's hem, their legs apart, nothing between them)
+        if (firsts[y] < 0) continue;
         let left = Infinity, right = -Infinity;
         for (let k = Math.max(hipY, y - near); k <= Math.min(lowest, y + near); k++) {
           if (firsts[k] < 0) continue;
@@ -1481,6 +1553,17 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
   for (let x = 0; x < garment.width; x++) {
     for (let y = 0; y < garment.height; y++) if (garment.data[(y * garment.width + x) * 4 + 3] >= 128) { topOf[x] = y; break; }
   }
+  // (Each column's bottom; and where its hem starts, the highest a hem's sides rise (a curved hem): below the garment
+  // there, they're drawn too, not only below its lowest row)
+  const bottomOf = new Int32Array(garment.width).fill(-1);
+  let garmentTop = garment.height;
+  for (let x = 0; x < garment.width; x++) {
+    garmentTop = Math.min(garmentTop, topOf[x]);
+    for (let y = garment.height - 1; y >= 0; y--) if (garment.data[(y * garment.width + x) * 4 + 3] >= 128) { bottomOf[x] = y; break; }
+  }
+  const hemBand = hem - (hem - garmentTop) * HEM_BAND;
+  let hemRise = hem;
+  for (let x = 0; x < garment.width; x++) if (bottomOf[x] >= hemBand) hemRise = Math.min(hemRise, bottomOf[x]);
   const toGarment = (p: Point) => ({ x: p.x * scale + mapped.x, y: p.y * scale + mapped.y });
   const garmentAt = (p: Point) => {
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
@@ -1547,6 +1630,8 @@ function bodyOnGarment(garment: Img, user: Img, userParse: Parse, layout: NonNul
     // (The body: inside the garment's rows, or below its hem)
     const row = Math.round(gy);
     if (row > hem || row < 0) return row > hem;
+    const col = Math.round(gx);
+    if (row > hemRise && (col < 0 || col >= garment.width || row > bottomOf[col])) return true;
     const first = rowsOf[row * 2], last = rowsOf[row * 2 + 1];
     return first >= 0 && gx >= first && gx <= last;
   };
@@ -1689,23 +1774,7 @@ export function bodyMeasurements(parse: Parse): { bust: { y: number; width: numb
 function bodyWidths(parse: Parse) {
   const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER), hl = point(parse, LEFT_HIP), hr = point(parse, RIGHT_HIP);
   if (!sl || !sr || !hl || !hr) return null;
-  const { width: w, height: h } = parse;
-  // (Holes in them the parse missed, not joined to the photo's edges: their clothes)
-  const human = new Uint8Array(parse.human);
-  {
-    const outside = new Uint8Array(human.length), queue: number[] = [];
-    const seed = (i: number) => { if (!human[i] && !outside[i]) { outside[i] = 1; queue.push(i); } };
-    for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
-    for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
-    while (queue.length) {
-      const i = queue.pop()!, x = i % w;
-      if (i >= w) seed(i - w);
-      if (i < (h - 1) * w) seed(i + w);
-      if (x > 0) seed(i - 1);
-      if (x < w - 1) seed(i + 1);
-    }
-    for (let i = 0; i < human.length; i++) if (!human[i] && !outside[i]) human[i] = CLOTHES;
-  }
+  const { width: w, height: h, human } = parse;
   const top = { x: (sl.x + sr.x) / 2, y: (sl.y + sr.y) / 2 }, low = { x: (hl.x + hr.x) / 2, y: (hl.y + hr.y) / 2 };
   const span = low.y - top.y;
   if (span <= 4) return null;
@@ -1743,19 +1812,12 @@ function bodyWidths(parse: Parse) {
     // stepped over, not counted; their edge the last of them that isn't arm)
     // (A side with their arm across it, in front of them, isn't measured: who knows what's under it)
     // (Bare skin out past their clothes, on a side: their arm or hand beside them too)
-    // (A short gap, the parse's miss, stepped over if they go on past it)
-    const gap = Math.max(2, Math.round(joints * BODY_GAP));
-    const goesOn = (x: number, step: number) => {
-      for (let k = 1; k <= gap; k++) { const n = x + step * k; if (n < 0 || n >= w) return false; if (human[y * w + n]) return true; }
-      return false;
-    };
-    // (Their middle a gap too, if it's a short one with them either side)
-    if (!human[y * w + middle] && !(goesOn(middle, -1) && goesOn(middle, 1))) return null;
+    if (!human[y * w + middle]) return null;
     const side = (step: number) => {
       let edge = 0, crossed = false, onIt = false, clothed = false;
       for (let d = 1, x = middle + step; x >= 0 && x < w; d++, x += step) {
         const kind = human[y * w + x];
-        if (!kind) { if (goesOn(x, step)) continue; break; }
+        if (!kind) break;
         if (onArm(x, y) || (clothed && kind === BODY_SKIN)) { onIt = true; continue; }
         if (onIt) crossed = true;
         if (kind === CLOTHES) clothed = true;
@@ -1831,8 +1893,32 @@ function fitToBody(garment: Img, userParse: Parse, layout: NonNullable<ReturnTyp
   const pad = Math.max(0, Math.ceil((garment.width / 2) * (most - 1))) + 2;
   const width = garment.width + pad * 2;
   const out: Img = { width, height: garment.height, data: new Uint8ClampedArray(width * garment.height * 4) };
+  // (Its body's edges either side, smoothed down it: a sleeve joined to it in some rows and not the next doesn't
+  // make its edge jump, and the rows break into blocks. The narrowest round each row, then evened out)
+  const near = Math.max(2, Math.round(shoulderSpan * EDGE_SMOOTH));
+  const halves = [new Float64Array(garment.height).fill(NaN), new Float64Array(garment.height).fill(NaN)];
   for (let y = 0; y < garment.height; y++) {
-    const f = rows[y], run = runAt(y);
+    const run = runAt(y);
+    if (run) { halves[0][y] = middle - run.left; halves[1][y] = run.right - middle; }
+  }
+  const smooth = (raw: Float64Array) => {
+    const least = raw.map((_, y) => {
+      if (Number.isNaN(raw[y])) return NaN;
+      let m = Infinity;
+      for (let k = Math.max(0, y - near); k <= Math.min(raw.length - 1, y + near); k++) if (!Number.isNaN(raw[k])) m = Math.min(m, raw[k]);
+      return m;
+    });
+    return least.map((_, y) => {
+      if (Number.isNaN(least[y])) return NaN;
+      let sum = 0, n = 0;
+      for (let k = Math.max(0, y - near); k <= Math.min(least.length - 1, y + near); k++) if (!Number.isNaN(least[k])) { sum += least[k]; n++; }
+      return sum / n;
+    });
+  };
+  const edges = halves.map(smooth);
+  for (let y = 0; y < garment.height; y++) {
+    const f = rows[y];
+    const run = Number.isNaN(edges[0][y]) ? null : { left: middle - edges[0][y], right: middle + edges[1][y] };
     const row = y * garment.width;
     for (let x = 0; x < width; x++) {
       // (Where in the garment this pixel comes from)
