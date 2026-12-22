@@ -200,33 +200,10 @@ test("a model in the garment's photo is made the wearer's figure: narrower where
   const fitted = fitModelToWearer(model.image, model.parse, wearer.parse);
   assert.ok(fitted, "fitted");
   const across = (y) => { let n = 0; for (let x = 0; x < 200; x++) if (fitted.parse.human[y * 200 + x]) n++; return n; };
-  // (The wearer 50 wide to their 80, for the same face: made exactly as wide as the wearer, all down them)
-  assert.ok(Math.abs(across(100) - 51) <= 3, `at the waist ${across(100)}`);
-  assert.ok(Math.abs(across(160) - 51) <= 3, `below the hips ${across(160)}`);
+  // (The wearer 50 wide to their 80, for the same face: made 0.75 as wide, as narrow as they may be, all down them)
+  assert.ok(Math.abs(across(100) - 81 * 0.75) <= 4, `at the waist ${across(100)}`);
+  assert.ok(Math.abs(across(160) - 81 * 0.75) <= 4, `below the hips ${across(160)}`);
   // (Their face as it was; where the model was, beside them now, the background)
   assert.equal(across(20), 21, "the face");
   assert.deepEqual(colour(fitted.image, 65, 160), [240, 240, 240]);
-});
-
-test("a wearer's photo cut off above their hips still fits the model: what it shows measured, the rest guessed from it", () => {
-  // (As above: the model 80 wide, the wearer 50; but the wearer's photo only 110 high, their hips not in it)
-  const make = (half, height) => {
-    const width = 200, human = new Uint8Array(width * height), data = new Uint8ClampedArray(width * height * 4);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      const on = y >= 40 && y < 190 && Math.abs(x - 100) <= half, face = y >= 10 && y < 35 && Math.abs(x - 100) <= 10;
-      human[y * width + x] = on ? 4 : face ? 3 : 0;
-      data.set(on ? [0, 0, 200, 255] : face ? [200, 150, 120, 255] : [240, 240, 240, 255], (y * width + x) * 4);
-    }
-    const pose = [];
-    pose[11] = { x: 0.3, y: 40 / height }; pose[12] = { x: 0.7, y: 40 / height };
-    if (height > 150) { pose[23] = { x: 0.4, y: 140 / height }; pose[24] = { x: 0.6, y: 140 / height }; }
-    return { image: { width, height, data }, parse: { width, height, human, pose } };
-  };
-  const model = make(40, 200), wearer = make(25, 110);
-  const fitted = fitModelToWearer(model.image, model.parse, wearer.parse);
-  assert.ok(fitted, "fitted, though their hips aren't in their photo");
-  const across = (y) => { let n = 0; for (let x = 0; x < 200; x++) if (fitted.parse.human[y * 200 + x]) n++; return n; };
-  // (Narrower where it was measured, and below it, as there)
-  assert.ok(across(80) < 70, `at the bust ${across(80)}`);
-  assert.ok(across(160) < 70, `below, guessed ${across(160)}`);
 });
