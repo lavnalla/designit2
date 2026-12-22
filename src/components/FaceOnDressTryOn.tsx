@@ -134,7 +134,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
           const shop = await parsedPhoto(photoSrc);
           if (cancelled) return;
           // (The model given the wearer's figure first: bust, waist, hips and arms, the garment with them)
-          const fitted = hasPerson(shop.parse) || hasBody(shop.parse) ? fitModelToWearer(shop.image, shop.parse, user.parse) : null;
+          const fitted = hasPerson(shop.parse) || hasBody(shop.parse) ? fitModelToWearer(shop.image, shop.parse, user.parse, user.image) : null;
           const model = fitted ?? shop;
           if (hasPerson(shop.parse)) {
             setStatus("Fitting the garment to you…");
