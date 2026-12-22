@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isTopLabel, teamShirtOnPhoto } from "../team/teamShirtFit";
 import { fitModelToWearer, hasBody, hasPerson, headOnGarment, headOnHeadlessModel, replaceModelHead, type Img, type Parse } from "../lib/faceOnDress";
 import { getPersonPhotoSource } from "../lib/personPhotoAnalysis";
 import { watermarkedCopy } from "../lib/watermark";
@@ -74,8 +75,11 @@ function pixelsOf(image: HTMLImageElement, mask: HTMLImageElement | null): Img |
  * Try-on by the person's face: their face and neck put on the garment's photo, in place of the model's, or above
  * the garment when no one is wearing it. Everything runs in the browser.
  */
-export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarmentFile, extraction, camera = false }: {
+export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, garmentLabel = null, onGarmentFile, extraction, camera = false }: {
   garmentSrc?: string | null; maskSrc?: string | null; photoSrc?: string | null; onGarmentFile?: (file: File) => void;
+  /** What the garment is (the clothing model's class, e.g. "Shirt"): a top with no one wearing it is fitted by the
+   * team's shirt fitting */
+  garmentLabel?: string | null;
   /** Your photo from your camera, taken when asked or every few seconds, in place of a photo file */
   camera?: boolean;
   /** The garment's extraction, shown under its photo's picker */
@@ -145,6 +149,12 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
             result = headOnHeadlessModel(model.image, model.parse, user.image, user.parse, nudge, garmentSize);
           }
         }
+        // No one wearing it, a top or shirt: fitted onto your photo by the team's shirt fitting
+        if (!result && isTopLabel(garmentLabel) && maskSrc) {
+          setStatus("Fitting the garment to you…");
+          result = await teamShirtOnPhoto(personSrc, garmentSrc, maskSrc).catch(() => null);
+          if (cancelled) return;
+        }
         // No one wearing it: the head above the garment
         if (!result) {
           setStatus("Fitting the garment to you…");
@@ -170,7 +180,7 @@ export default function FaceOnDressTryOn({ garmentSrc, maskSrc, photoSrc, onGarm
       }
     })();
     return () => { cancelled = true; };
-  }, [personSrc, garmentSrc, maskSrc, photoSrc, garmentSize, nudge]);
+  }, [personSrc, garmentSrc, maskSrc, photoSrc, garmentLabel, garmentSize, nudge]);
 
   const choosePerson = (file: File) => {
     if (!imageTypes.split(",").includes(file.type)) {

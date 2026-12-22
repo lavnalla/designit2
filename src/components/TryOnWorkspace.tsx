@@ -58,7 +58,7 @@ export default function TryOnWorkspace({ initialMode = "live", embedded = false,
       </div>
       {modes.map((value) => <section key={value} hidden={mode !== value} id={`tryon-panel-${value}`} role="tabpanel" aria-labelledby={`tryon-tab-${value}`} tabIndex={0} className="rounded-2xl border border-[#c9973b]/25 bg-white p-3 shadow-sm sm:p-6">
         {/* (Live: your photo from your camera; Photo: from a file) */}
-        {mode === value && <FittedTryOn camera={value === "live"} garmentSrc={garmentSrc} maskSrc={garmentMaskSrc} photoSrc={extracted?.photoSrc ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />}
+        {mode === value && <FittedTryOn camera={value === "live"} garmentSrc={garmentSrc} maskSrc={garmentMaskSrc} photoSrc={extracted?.photoSrc ?? null} garmentLabel={extracted?.label ?? null} onGarmentFile={studioGarment ? undefined : setGarmentFile} extraction={extraction} />}
       </section>)}
       <p className="mt-4 text-xs text-slate-600">Switching modes releases the camera and clears that mode’s unsaved preview. Download your image first.</p>
     </div>

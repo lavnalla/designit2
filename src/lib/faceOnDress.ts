@@ -160,8 +160,11 @@ const DRAG_REACH = 0.5;
 const FACE_PER_EYES = 2.5;
 /** A model's arms are made at most this much thinner, or thicker, for the wearer's */
 const ARM_LEAST = 0.6, ARM_MOST = 1.8;
-/** Where down an arm's piece its thickness is measured */
-const ARM_SAMPLES = [0.3, 0.4, 0.5, 0.6, 0.7];
+/** Where down an arm's piece its thickness is measured (down to near the elbow: a sleeve may cover the rest) */
+const ARM_SAMPLES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+/** A sample of an arm's skin thinner than this share of the arm's thickest is a sliver of it (at a sleeve's edge),
+ * not its thickness */
+const ARM_SLIVER = 0.5;
 /** Where someone's figure is measured, across them and their arms: shares of the way from their shoulder joints
  * down to their hip joints (their upper arms and shoulders, their bust, their waist, their hips) */
 const FIGURE_LEVELS = [0.1, 0.35, 0.65, 1];
@@ -580,8 +583,14 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
     ? Math.max(ARM_LEAST, Math.min(ARM_MOST, (wearerArm / wearerFigure.unit) / (modelArm / modelFigure.unit)))
     : stops.length > 1 ? stops[1].f : 1;
   const armAt: ((y: number) => number)[] = [];
+  // (A raised arm, its wrist above its elbow, left where it is, as thick as it is: its hand reaches up past their
+  // neck, where nothing's moved, so moving any of it would cut it into bands)
+  const raised: boolean[] = [];
   for (const [s, w] of [[LEFT_SHOULDER, 15], [RIGHT_SHOULDER, 16]]) {
     const ps = point(targetParse, s), pw = point(targetParse, w) ?? point(targetParse, s === LEFT_SHOULDER ? 13 : 14);
+    const pe = point(targetParse, s === LEFT_SHOULDER ? 13 : 14);
+    raised.push(!!(ps && pw && pe && pw.y < pe.y));
+    if (raised[raised.length - 1]) { armAt.push(() => 0); continue; }
     if (!ps || !pw || pw.y <= ps.y) { armAt.push((y) => moved(ps ? ps.x : middleAt(y), y)); continue; }
     const top = moved(ps.x, ps.y), low = moved(pw.x, pw.y);
     armAt.push((y) => top + (low - top) * Math.max(0, Math.min(1, (y - ps.y) / (pw.y - ps.y))));
@@ -621,15 +630,15 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
     const la = bodyLeft > 0 ? armRun(0, bodyLeft - 1) : null, ra = bodyRight < width - 1 ? armRun(bodyRight + 1, width - 1) : null;
     // (Where each point goes: from where it was)
     const points: [number, number][] = [];
-    const arm = (run: { a: number; b: number }, d: number) => {
-      const c = (run.a + run.b) / 2;
-      points.push([run.a, c + (run.a - c) * thicker + d], [run.b, c + (run.b - c) * thicker + d]);
+    const arm = (run: { a: number; b: number }, d: number, side: number) => {
+      const c = (run.a + run.b) / 2, k = raised[side] ? 1 : thicker;
+      points.push([run.a, c + (run.a - c) * k + d], [run.b, c + (run.b - c) * k + d]);
     };
     const outerLeft = la ? la.a : bodyLeft, outerRight = ra ? ra.b : bodyRight;
     points.push([0, 0], [outerLeft - reach, outerLeft - reach]);
-    if (la) arm(la, armAt[leftArm](y));
+    if (la) arm(la, armAt[leftArm](y), leftArm);
     points.push([bodyLeft, m + (bodyLeft - m) * f], [bodyRight, m + (bodyRight - m) * f]);
-    if (ra) arm(ra, armAt[1 - leftArm](y));
+    if (ra) arm(ra, armAt[1 - leftArm](y), 1 - leftArm);
     const beyond = outerRight + reach;
     points.push([beyond, beyond], [width - 1, width - 1]);
     // (In order, both ways: a point that would cross another left out)
@@ -664,7 +673,8 @@ export function fitModelToWearer(target: Img, targetParse: Parse, userParse: Par
 
 /** How thick someone's bare arms are: across their skin (only their skin: not a garment or their body beside it),
  * square to the arm, at points down each upper arm (where a full arm shows most), the skin's run nearest the arm's
- * line at each (the line may lie at the arm's edge); each arm's median, the thicker arm's. Else their forearms'.
+ * line at each (the line may lie at the arm's edge); each arm's median (slivers left out), the thinner arm's. Else
+ * their forearms'.
  * Null with none bare. */
 function armThickness(parse: Parse): number | null {
   const sl = point(parse, LEFT_SHOULDER), sr = point(parse, RIGHT_SHOULDER);
@@ -693,8 +703,9 @@ function armThickness(parse: Parse): number | null {
       seen.push(hi - lo + 1);
     }
     if (!seen.length) return null;
-    seen.sort((p, q) => p - q);
-    return seen[Math.floor(seen.length / 2)];
+    const most = Math.max(...seen);
+    const whole = seen.filter((v) => v >= most * ARM_SLIVER).sort((p, q) => p - q);
+    return whole[Math.floor(whole.length / 2)];
   };
   const upper: number[] = [], fore: number[] = [];
   for (const [s, e, wr] of [[LEFT_SHOULDER, 13, 15], [RIGHT_SHOULDER, 14, 16]]) {
@@ -702,8 +713,9 @@ function armThickness(parse: Parse): number | null {
     if (ps && pe) { const v = across(ps, pe); if (v) upper.push(v); }
     if (pe && pw) { const v = across(pe, pw); if (v) fore.push(v); }
   }
-  if (upper.length) return Math.max(...upper);
-  return fore.length ? Math.max(...fore) : null;
+  // (The thinner arm's: skin beside an arm, a bare chest or a hand, only ever makes it read thicker)
+  if (upper.length) return Math.min(...upper);
+  return fore.length ? Math.min(...fore) : null;
 }
 
 /** Someone's figure: how wide they are with their arms, edge to edge (their bare skin and clothes; not their hair,
@@ -766,11 +778,15 @@ export function replaceModelHead(target: Img, targetParse: Parse, user: Img, use
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= target.width || ny >= target.height) continue;
         const n = ny * target.width + nx;
-        if (targetParse.human[n] !== CLOTHES) holes[n] = 1;
+        // (Not their skin either: a hand by their head stays as it is)
+        if (targetParse.human[n] !== CLOTHES && targetParse.human[n] !== BODY_SKIN) holes[n] = 1;
       }
     }
   }
-  fillRows(out, holes);
+  // (Filled from what's behind and round the hair, never from their skin: a hand beside it isn't smeared into it)
+  const skin = new Uint8Array(count);
+  for (let i = 0; i < count; i++) if (targetParse.human[i] === BODY_SKIN && !holes[i]) skin[i] = 1;
+  fillRows(out, holes, skin);
   // The wearer's head, matched by the eyes (made bigger for a smaller size), never over the garment
   // (Better, by the shoulders: sized by their spans; their face's middle across on the model's body's middle,
   // between her shoulders; their shoulders' line on hers. A turned or tilted head doesn't throw it off)
@@ -949,15 +965,21 @@ const FILL_ROUNDS = 120;
 
 /** Each run of marked pixels in a row coloured from what's either side of it in that row, blended across it:
  * hair over a garment becomes the garment, over the background the background; then softened up and down */
-function fillRows(image: Img, holes: Uint8Array) {
+function fillRows(image: Img, holes: Uint8Array, avoid?: Uint8Array) {
   const { width, height, data } = image;
+  // (avoid: pixels never filled from, though left as they are)
+  const shunned = (i: number) => !!avoid && avoid[i] === 1;
   for (let y = 0; y < height; y++) {
     let x = 0;
     while (x < width) {
       if (!holes[y * width + x]) { x++; continue; }
       const start = x;
       while (x < width && holes[y * width + x]) x++;
-      const left = start > 0 ? (y * width + start - 1) * 4 : -1, right = x < width ? (y * width + x) * 4 : -1;
+      // (The nearest pixel either side to fill from: past any shunned, and on the right past holes not yet filled)
+      let l = start - 1, r = x;
+      while (l >= 0 && shunned(y * width + l)) l--;
+      while (r < width && (shunned(y * width + r) || holes[y * width + r])) r++;
+      const left = l >= 0 ? (y * width + l) * 4 : -1, right = r < width ? (y * width + r) * 4 : -1;
       if (left < 0 && right < 0) continue;
       for (let k = start; k < x; k++) {
         const t = left < 0 ? 1 : right < 0 ? 0 : (k - start + 1) / (x - start + 1);
@@ -979,11 +1001,11 @@ function fillRows(image: Img, holes: Uint8Array) {
         if (!holes[i]) continue;
         for (let c = 0; c < 3; c++) {
           let sum = 0, n = 0;
-          if (x > 0) { sum += data[(i - 1) * 4 + c]; n++; }
-          if (x < width - 1) { sum += data[(i + 1) * 4 + c]; n++; }
-          if (y > 0) { sum += data[(i - width) * 4 + c]; n++; }
-          if (y < height - 1) { sum += data[(i + width) * 4 + c]; n++; }
-          data[i * 4 + c] = sum / n;
+          if (x > 0 && !shunned(i - 1)) { sum += data[(i - 1) * 4 + c]; n++; }
+          if (x < width - 1 && !shunned(i + 1)) { sum += data[(i + 1) * 4 + c]; n++; }
+          if (y > 0 && !shunned(i - width)) { sum += data[(i - width) * 4 + c]; n++; }
+          if (y < height - 1 && !shunned(i + width)) { sum += data[(i + width) * 4 + c]; n++; }
+          if (n) data[i * 4 + c] = sum / n;
         }
       }
     }
@@ -998,11 +1020,11 @@ function fillRows(image: Img, holes: Uint8Array) {
       let n = 0;
       for (let dy = -FILL_SOFTENING; dy <= FILL_SOFTENING; dy++) {
         const ny = y + dy;
-        if (ny < 0 || ny >= height) continue;
+        if (ny < 0 || ny >= height || shunned(ny * width + x)) continue;
         for (let c = 0; c < 3; c++) sum[c] += copy[(ny * width + x) * 4 + c];
         n++;
       }
-      for (let c = 0; c < 3; c++) data[i * 4 + c] = sum[c] / n;
+      if (n) for (let c = 0; c < 3; c++) data[i * 4 + c] = sum[c] / n;
     }
   }
 }

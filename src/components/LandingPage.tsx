@@ -388,14 +388,14 @@ export default function LandingPage() {
             </ul>
           </div>
 
-          {/* The finished look: the runway photo in an arch, the emerald necklace floating in front */}
+          {/* The finished look: the model's photo in an arch, the gold necklace floating in front */}
           {/* (On a wide screen it's as tall as the space the hero leaves it, and as wide as keeps its shape) */}
           {/* (On a wide screen it's just the arch, centred; the necklace floats out to its right, over the ribbon) */}
           <div className="relative mx-auto h-[32rem] w-full max-w-[44rem] sm:h-[40rem] lg:aspect-[22/23] lg:h-full lg:max-h-[46rem] lg:w-auto lg:max-w-full lg:-translate-x-16 xl:aspect-[71/100] xl:translate-x-0">
             <div className="absolute left-1/2 top-0 h-full w-[74%] -translate-x-1/2 overflow-hidden rounded-t-[999px] border-4 border-white shadow-[0_30px_80px_rgba(15,26,58,0.25)] xl:w-full">
               <img
-                src="/home-tryon-gold.jpg"
-                alt="A model on a runway wearing a gold collar necklace designed in DesignIt"
+                src="/home-model-gold-necklace.jpg"
+                alt="A model in a long black gown wearing the gold collar necklace with a sapphire drop"
                 className="h-full w-full object-cover object-top"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/25 via-transparent to-transparent" aria-hidden />
